@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   cancelLocalLogin: vi.fn(),
   connectLocal: vi.fn(),
   listConnections: vi.fn(),
+  createConnection: vi.fn(),
 }));
 
 vi.mock("@/api/health", () => ({ healthApi: { get: mocks.healthGet } }));
@@ -24,7 +25,7 @@ vi.mock("@/api/ai-connections", () => ({
     cancelLocalLogin: mocks.cancelLocalLogin,
     connectLocal: mocks.connectLocal,
     list: mocks.listConnections,
-    create: vi.fn(),
+    create: mocks.createConnection,
     loginResult: vi.fn(),
   },
 }));
@@ -270,6 +271,45 @@ describe("AgentProviderConnection hosted Google sign-in gating", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 25));
     expect(mocks.startLocalLogin).not.toHaveBeenCalled();
-    expect(host.textContent).toContain("does not support browser sign-in");
+    // The account starts on the API key, the option that works on this server.
+    expect(host.textContent).toContain("subscription sign-in is not available on this server");
+    expect(host.querySelector('input[type="password"]')).toBeTruthy();
+  });
+});
+
+describe("Connect account dialog on a server without subscription sign-in", () => {
+  const hostedHealth = {
+    status: "ok",
+    deploymentMode: "authenticated",
+    deploymentExposure: "public",
+    localAiLoginSupported: false,
+  };
+  const button = (label: string) => Array.from(host.querySelectorAll("button")).find(b => b.textContent?.includes(label));
+
+  it("starts a new account on the API key and connects with it", async () => {
+    mocks.healthGet.mockResolvedValue(hostedHealth);
+    mocks.createConnection.mockResolvedValue({ id: "conn-1" });
+    const complete = vi.fn();
+    renderConnection("codex_local", false, false, complete);
+    await vi.waitFor(() => expect(host.querySelector('input[type="password"]')).toBeTruthy());
+    expect(host.textContent).toContain("OpenAI subscription sign-in is not available on this server, so this account connects with an API key.");
+    flushSync(() => {
+      const input = host.querySelector('input[type="password"]')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "test-api-key");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await vi.waitFor(() => expect(button("Connect")?.disabled).toBe(false));
+    flushSync(() => button("Connect")!.click());
+    await vi.waitFor(() => expect(complete).toHaveBeenCalled());
+    expect(mocks.createConnection.mock.calls.at(-1)![1]).toMatchObject({ method: "api_key", apiKey: "test-api-key" });
+  });
+
+  it("says why the subscription option is unavailable when the person switches back to it", async () => {
+    mocks.healthGet.mockResolvedValue(hostedHealth);
+    renderConnection("codex_local", false);
+    await vi.waitFor(() => expect(host.querySelector('input[type="password"]')).toBeTruthy());
+    flushSync(() => button("Use subscription instead")!.click());
+    expect(host.textContent).toContain("OpenAI subscription sign-in is not available on this server. Choose “Use API key instead”");
+    expect(host.querySelector('input[type="password"]')).toBeNull();
   });
 });
