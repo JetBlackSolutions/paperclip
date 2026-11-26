@@ -6580,20 +6580,13 @@ registry.registerPath({
   method: "post",
   path: "/api/companies/{companyId}/budgets/execution",
   tags: ["costs"],
-  summary: "Pause or resume work for a company, project, or agent",
-  description: "Board only: company admins pause or resume execution. Agent scope also needs agents:create permission.",
-  request: {
-    params: z.object({ companyId: z.string() }),
-    body: jsonBody(budgetExecutionControlSchema),
-  },
-  responses: {
-    200: r.ok(),
-    400: r.badRequest,
-    401: r.unauthorized,
-    403: r.forbidden,
-    404: r.notFound,
-    409: r.conflict,
-  },
+  summary: "Pause or resume execution without changing a budget",
+  description: "Requires a company-scoped board administrator; agent controls also require permission to manage agents. "
+    + "Project pause blocks new work but does not request Stop for active runs. "
+    + "Resume releases only a manual pause; budget hard stops and other holds still apply.",
+  request: { params: z.object({ companyId: z.string() }), body: jsonBody(budgetExecutionControlSchema) },
+  responses: { 200: r.ok(z.object({ ok: z.literal(true) })), 400: r.badRequest, 401: r.unauthorized,
+    403: r.forbidden, 404: r.notFound, 409: r.conflict },
 });
 
 registry.registerPath({
@@ -6619,6 +6612,7 @@ registry.registerPath({
   path: "/api/companies/{companyId}/budgets/overview",
   tags: ["costs"],
   summary: "Get budget overview",
+  description: "Execution controls for the organization and eligible unbudgeted scopes are only included for board administrators with the relevant permissions.",
   request: { params: z.object({ companyId: z.string() }) },
   responses: { 200: r.ok(), 401: r.unauthorized },
 });
