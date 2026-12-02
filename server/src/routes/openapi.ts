@@ -186,6 +186,7 @@ import {
   createFinanceEventSchema,
   updateBudgetSchema,
   upsertBudgetPolicySchema,
+  budgetExecutionControlSchema,
   resolveBudgetIncidentSchema,
   repairAccountingSchema,
   retryAccountingSchema,
@@ -1534,6 +1535,7 @@ const BOARD_ONLY_OPERATIONS = new Set([
   "GET /api/agents/{id}/task-sessions",
   // Budget changes are board-only (assertBoard in routes/costs.ts).
   "POST /api/companies/{companyId}/budgets/policies",
+  "POST /api/companies/{companyId}/budgets/execution",
   "POST /api/companies/{companyId}/budget-incidents/{incidentId}/resolve",
   "PATCH /api/companies/{companyId}/budgets",
   "PATCH /api/agents/{agentId}/budgets",
@@ -6571,6 +6573,26 @@ registry.registerPath({
     400: r.badRequest,
     401: r.unauthorized,
     404: r.notFound,
+  },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/companies/{companyId}/budgets/execution",
+  tags: ["costs"],
+  summary: "Pause or resume work for a company, project, or agent",
+  description: "Board only: company admins pause or resume execution. Agent scope also needs agents:create permission.",
+  request: {
+    params: z.object({ companyId: z.string() }),
+    body: jsonBody(budgetExecutionControlSchema),
+  },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+    409: r.conflict,
   },
 });
 
