@@ -123,4 +123,46 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     await request(app).get(url(`/rooms/${withViewer}/messages`)).set(as("viewer")).expect(200);
     await request(app).post(url(`/rooms/${withViewer}/messages`)).set(as("viewer")).send({ body: "No", clientId: randomUUID() }).expect(403);
   });
+
+  it("creates private groups and private channels without putting them in the company directory", async () => {
+    const group = await request(app).post(url("/rooms")).send({
+      kind: "group", name: "Delivery huddle", memberUserIds: [people.chris, people.viewer],
+    }).expect(201);
+    const id = group.body.id as string;
+    const members = await request(app).get(url("/rooms/" + id + "/members")).set(as("chris")).expect(200);
+    expect(members.body.members.map((member: { name: string }) => member.name)).toEqual(["alice", "chris", "viewer"]);
+    expect(members.body.canManage).toBe(false);
+    await request(app).post(url("/rooms/" + id + "/messages")).set(as("chris"))
+      .send({ body: "Group reply", clientId: randomUUID() }).expect(200);
+    await request(app).post(url("/rooms/" + id + "/join")).set(as("chris")).expect(404);
+
+    const privateChannel = await request(app).post(url("/rooms")).send({
+      kind: "channel", name: "Private-Room", visibility: "private",
+    }).expect(201);
+    const privateId = privateChannel.body.id as string;
+    const directory = await request(app).get(url("/channels")).set(as("chris")).expect(200);
+    expect(directory.body).toEqual([]);
+    await request(app).get(url("/rooms/" + privateId + "/messages")).set(as("chris")).expect(404);
+    await request(app).post(url("/rooms/" + privateId + "/members")).send({ userId: people.guest }).expect(404);
+    await request(app).post(url("/rooms/" + privateId + "/members")).send({ userId: people.chris }).expect(200);
+    await request(app).get(url("/rooms/" + privateId + "/messages")).set(as("chris")).expect(200);
+    await request(app).delete(url("/rooms/" + privateId + "/members/" + people.chris)).expect(200);
+    await request(app).get(url("/rooms/" + privateId + "/messages")).set(as("chris")).expect(404);
+  });
+
+  it("lists company channels, requires joining to view history, and removes access on leave", async () => {
+    const channel = await request(app).post(url("/rooms")).send({
+      kind: "channel", name: "General", visibility: "company",
+    }).expect(201);
+    const id = channel.body.id as string;
+    await request(app).post(url("/rooms")).send({ kind: "channel", name: "general", visibility: "private" }).expect(409);
+    const directory = await request(app).get(url("/channels")).set(as("chris")).expect(200);
+    expect(directory.body).toEqual([expect.objectContaining({ id, name: "general", visibility: "company" })]);
+    await request(app).get(url("/rooms/" + id + "/messages")).set(as("chris")).expect(404);
+    await request(app).post(url("/rooms/" + id + "/join")).set(as("viewer")).expect(403);
+    await request(app).post(url("/rooms/" + id + "/join")).set(as("chris")).expect(200);
+    await request(app).get(url("/rooms/" + id + "/messages")).set(as("chris")).expect(200);
+    await request(app).delete(url("/rooms/" + id + "/members/" + people.chris)).set(as("chris")).expect(200);
+    await request(app).get(url("/rooms/" + id + "/messages")).set(as("chris")).expect(404);
+  });
 });

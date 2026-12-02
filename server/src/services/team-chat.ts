@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, inArray, lt, ne, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, ne, or } from "drizzle-orm";
 import { authUsers, companyMemberships, teamChatMembers, teamChatMessages, teamChatRooms, type Db } from "@paperclipai/db";
-import type { TeamChatContact, TeamChatMessage, TeamChatPage, TeamChatRoom } from "@paperclipai/shared";
+import type { NewTeamChatRoom, TeamChatContact, TeamChatMessage, TeamChatPage, TeamChatRoom, TeamChatRoomMembers } from "@paperclipai/shared";
 import { badRequest, conflict, forbidden, notFound } from "../errors.js";
 import { logActivity, publishActivity, type ActivityPublication } from "./activity-log.js";
 
@@ -24,6 +24,7 @@ export function teamChatService(db: Db) {
     if (!membership || (write && membership.role === "viewer")) {
       throw forbidden("Active company membership with the required access is required");
     }
+    return membership;
   }
 
   function roomScope(companyId: string, roomId: string) {
@@ -38,11 +39,12 @@ export function teamChatService(db: Db) {
     return and(eq(teamChatMessages.companyId, companyId), eq(teamChatMessages.roomId, roomId));
   }
 
-  async function requireRoom(tx: Transaction, companyId: string, roomId: string, userId: string) {
-    const [room] = await tx.select({ id: teamChatRooms.id }).from(teamChatRooms)
+  async function requireRoom(tx: Transaction, companyId: string, roomId: string, userId: string, lock: "share" | "update" = "share") {
+    const [room] = await tx.select({ id: teamChatRooms.id, kind: teamChatRooms.kind, createdBy: teamChatRooms.createdBy }).from(teamChatRooms)
       .innerJoin(teamChatMembers, and(memberScope(companyId, roomId), eq(teamChatMembers.roomId, teamChatRooms.id)))
-      .where(and(roomScope(companyId, roomId), eq(teamChatMembers.userId, userId))).limit(1);
+      .where(and(roomScope(companyId, roomId), eq(teamChatMembers.userId, userId))).limit(1).for(lock, { of: teamChatMembers });
     if (!room) throw notFound("Conversation not found");
+    return room;
   }
 
   async function withAudit<T>(work: (tx: Transaction, publications: ActivityPublication[]) => Promise<T>) {
@@ -73,19 +75,22 @@ export function teamChatService(db: Db) {
     rooms(companyId: string, userId: string): Promise<TeamChatRoom[]> {
       return db.transaction(async (tx) => {
         await activeUser(tx, companyId, userId);
-        const rows = await tx.select({ id: teamChatRooms.id, updatedAt: teamChatRooms.updatedAt })
+        const rows = await tx.select({ id: teamChatRooms.id, kind: teamChatRooms.kind, name: teamChatRooms.name, visibility: teamChatRooms.visibility, updatedAt: teamChatRooms.updatedAt })
           .from(teamChatRooms)
           .innerJoin(teamChatMembers, and(eq(teamChatMembers.companyId, teamChatRooms.companyId), eq(teamChatMembers.roomId, teamChatRooms.id)))
           .where(and(eq(teamChatRooms.companyId, companyId), eq(teamChatMembers.userId, userId)))
           .orderBy(desc(teamChatRooms.updatedAt), desc(teamChatRooms.id));
-        if (!rows.length) return [];
-        const peers = await tx.select({ roomId: teamChatMembers.roomId, name: authUsers.name })
+        const dmIds = rows.filter((room) => room.kind === "dm").map((room) => room.id);
+        const peers = dmIds.length ? await tx.select({ roomId: teamChatMembers.roomId, name: authUsers.name })
           .from(teamChatMembers).leftJoin(authUsers, eq(authUsers.id, teamChatMembers.userId))
           .innerJoin(teamChatRooms, and(eq(teamChatRooms.companyId, teamChatMembers.companyId), eq(teamChatRooms.id, teamChatMembers.roomId)))
           .where(and(eq(teamChatMembers.companyId, companyId), ne(teamChatMembers.userId, userId),
-            inArray(teamChatMembers.roomId, rows.map((row) => row.id))));
+            inArray(teamChatMembers.roomId, dmIds))) : [];
         const names = new Map(peers.map((peer) => [peer.roomId, peer.name]));
-        return rows.map((row) => ({ id: row.id, kind: "dm", name: names.get(row.id) ?? "Former member", updatedAt: row.updatedAt.toISOString() }));
+        return rows.map((row) => ({
+          id: row.id, kind: row.kind, visibility: row.visibility ?? undefined, updatedAt: row.updatedAt.toISOString(),
+          name: row.kind === "dm" ? (names.get(row.id) ?? "Former member") : (row.name ?? "Conversation"),
+        }));
       });
     },
 
@@ -113,6 +118,106 @@ export function teamChatService(db: Db) {
         })));
         await audit(tx, publications, companyId, userId, "team_chat.created", created.id);
         return created;
+      });
+    },
+
+    createRoom(companyId: string, userId: string, input: NewTeamChatRoom) {
+      return withAudit(async (tx, publications) => {
+        await activeUser(tx, companyId, userId, true);
+        const others = [...new Set(input.memberUserIds)].filter((id) => id !== userId).sort();
+        if (input.kind === "group" && others.length < 2) throw badRequest("Choose at least two other people");
+        if (others.length) {
+          const active = await tx.select({ id: authUsers.id }).from(authUsers)
+            .innerJoin(companyMemberships, eq(companyMemberships.principalId, authUsers.id))
+            .where(and(activeMembership(companyId), inArray(authUsers.id, others))).orderBy(asc(authUsers.id)).for("share");
+          if (active.length !== others.length) throw notFound("A selected company member is unavailable");
+        }
+        const [room] = await tx.insert(teamChatRooms).values({
+          companyId, kind: input.kind, name: input.name, createdBy: userId,
+          channelKey: input.kind === "channel" ? input.name : null,
+          visibility: input.kind === "channel" ? input.visibility : "private",
+        }).onConflictDoNothing({ target: [teamChatRooms.companyId, teamChatRooms.channelKey] })
+          .returning({ id: teamChatRooms.id });
+        if (!room) throw conflict("That channel name is not available");
+        await tx.insert(teamChatMembers).values([userId, ...others].map((id) => ({
+          companyId, roomId: room.id, userId: id,
+        })));
+        await audit(tx, publications, companyId, userId, "team_chat.created", room.id);
+        return room;
+      });
+    },
+
+    discover(companyId: string, userId: string): Promise<TeamChatRoom[]> {
+      return db.transaction(async (tx) => {
+        await activeUser(tx, companyId, userId);
+        const rows = await tx.select({ id: teamChatRooms.id, name: teamChatRooms.name, updatedAt: teamChatRooms.updatedAt })
+          .from(teamChatRooms)
+          .leftJoin(teamChatMembers, and(
+            eq(teamChatMembers.companyId, teamChatRooms.companyId),
+            eq(teamChatMembers.roomId, teamChatRooms.id), eq(teamChatMembers.userId, userId),
+          ))
+          .where(and(eq(teamChatRooms.companyId, companyId), eq(teamChatRooms.kind, "channel"),
+            eq(teamChatRooms.visibility, "company"), isNull(teamChatMembers.userId)))
+          .orderBy(asc(teamChatRooms.name), asc(teamChatRooms.id));
+        return rows.map((row) => ({ id: row.id, kind: "channel", name: row.name ?? "Channel", visibility: "company", updatedAt: row.updatedAt.toISOString() }));
+      });
+    },
+
+    members(companyId: string, roomId: string, userId: string): Promise<TeamChatRoomMembers> {
+      return db.transaction(async (tx) => {
+        const membership = await activeUser(tx, companyId, userId);
+        const room = await requireRoom(tx, companyId, roomId, userId);
+        if (room.kind === "dm") throw notFound("Group or channel not found");
+        const members = await tx.select({ userId: authUsers.id, name: authUsers.name }).from(teamChatMembers)
+          .innerJoin(authUsers, eq(authUsers.id, teamChatMembers.userId))
+          .innerJoin(companyMemberships, eq(companyMemberships.principalId, authUsers.id))
+          .where(and(memberScope(companyId, roomId), activeMembership(companyId)))
+          .orderBy(asc(authUsers.name), asc(authUsers.id));
+        return { canManage: membership.role !== "viewer" && room.createdBy === userId, canLeave: membership.role !== "viewer" && room.createdBy !== userId, members };
+      });
+    },
+
+    join(companyId: string, roomId: string, userId: string) {
+      return withAudit(async (tx, publications) => {
+        await activeUser(tx, companyId, userId, true);
+        const [room] = await tx.select({ id: teamChatRooms.id }).from(teamChatRooms)
+          .where(and(roomScope(companyId, roomId), eq(teamChatRooms.kind, "channel"), eq(teamChatRooms.visibility, "company")));
+        if (!room) throw notFound("Channel not found");
+        const added = await tx.insert(teamChatMembers).values({ companyId, roomId, userId })
+          .onConflictDoNothing().returning({ userId: teamChatMembers.userId });
+        if (added.length) await audit(tx, publications, companyId, userId, "team_chat.joined", roomId);
+        return { id: roomId };
+      });
+    },
+
+    addMember(companyId: string, roomId: string, userId: string, targetUserId: string) {
+      return withAudit(async (tx, publications) => {
+        await activeUser(tx, companyId, userId, true);
+        const room = await requireRoom(tx, companyId, roomId, userId);
+        if (room.kind === "dm" || room.createdBy !== userId) throw forbidden("Only the group or channel creator can add members");
+        const [target] = await tx.select({ id: authUsers.id }).from(authUsers)
+          .innerJoin(companyMemberships, eq(companyMemberships.principalId, authUsers.id))
+          .where(and(activeMembership(companyId), eq(authUsers.id, targetUserId))).for("share");
+        if (!target) throw notFound("Company member not found");
+        const added = await tx.insert(teamChatMembers).values({ companyId, roomId, userId: targetUserId })
+          .onConflictDoNothing().returning({ userId: teamChatMembers.userId });
+        if (added.length) await audit(tx, publications, companyId, userId, "team_chat.member_added", roomId);
+        return { id: roomId };
+      });
+    },
+
+    removeMember(companyId: string, roomId: string, userId: string, targetUserId: string) {
+      return withAudit(async (tx, publications) => {
+        await activeUser(tx, companyId, userId, true);
+        const room = await requireRoom(tx, companyId, roomId, userId, targetUserId === userId ? "update" : "share");
+        if (room.kind === "dm" || targetUserId === room.createdBy || (targetUserId !== userId && room.createdBy !== userId)) {
+          throw forbidden("You cannot remove this participant");
+        }
+        const removed = await tx.delete(teamChatMembers)
+          .where(and(memberScope(companyId, roomId), eq(teamChatMembers.userId, targetUserId)))
+          .returning({ userId: teamChatMembers.userId });
+        if (removed.length) await audit(tx, publications, companyId, userId, "team_chat.member_removed", roomId);
+        return { id: roomId };
       });
     },
 
