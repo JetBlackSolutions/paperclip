@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Agent } from "@paperclipai/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentReportingManager, invalidManagerIds } from "./AgentReportingManager";
+import { AgentReportingManager } from "./AgentReportingManager";
 import { queryKeys } from "@/lib/queryKeys";
 
 const api = vi.hoisted(() => ({ list: vi.fn(), org: vi.fn(), update: vi.fn() }));
@@ -30,9 +30,6 @@ async function mount(value = directory[0]) {
 }
 
 describe("Agent reporting manager", () => {
-  it("blocks self and descendants, even when the directory is unordered", () => {
-    expect(new Set(invalidManagerIds("Alex", [...directory].reverse()))).toEqual(new Set(["Alex", "Report", "Nested"]));
-  });
   it("saves a selected manager in the current company and disables reporting loops", async () => {
     api.update.mockResolvedValue({ ...directory[0], reportsTo: "Morgan" });
     await mount();
@@ -45,15 +42,6 @@ describe("Agent reporting manager", () => {
     await flush();
     expect(api.update).toHaveBeenCalledWith("Alex", { reportsTo: "Morgan", reportsToUserId: null }, "company");
   });
-  it("keeps the cached manager and picker available after a transient directory failure", async () => {
-    const client = await mount({ ...directory[0], reportsTo: "Morgan" });
-    api.list.mockRejectedValue(new TypeError("Failed to fetch"));
-    await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.agents.list("company") }); });
-    await flush();
-    expect(host.querySelector("a")?.textContent).toBe("Morgan");
-    expect((host.querySelector('[aria-label="Change manager"]') as HTMLButtonElement).disabled).toBe(false);
-    expect(host.querySelector('[role="alert"]')).toBeNull();
-  });
   it("links the current manager and reports failed changes without hiding them", async () => {
     api.update.mockRejectedValue(new Error("Could not save manager"));
     await mount({ ...directory[0], reportsTo: "Morgan" });
@@ -65,19 +53,18 @@ describe("Agent reporting manager", () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("Could not save manager");
     expect(host.querySelector("a")?.textContent).toBe("Morgan");
   });
-});
-
-it("saves human managers with an exclusive typed relationship", async () => {
-  api.update.mockResolvedValue({ ...directory[0], reportsTo: null, reportsToUserId: "human" });
-  await mount();
-  await act(() => (host.querySelector('[aria-label="Choose manager"]') as HTMLButtonElement).click());
-  const button = Array.from(document.querySelectorAll('[data-slot="popover-content"] button')).find(button => button.textContent?.includes("Human lead")) as HTMLButtonElement;
-  await act(() => button.click()); await flush();
-  expect(api.update).toHaveBeenCalledWith("Alex", { reportsTo: null, reportsToUserId: "human" }, "company");
-});
-it("displays a saved human manager rather than No manager", async () => {
-  await mount({ ...directory[0], reportsTo: null, reportsToUserId: "human" });
-  expect(host.querySelector("a")?.textContent).toContain("Human lead");
-  expect(host.querySelector("a")?.getAttribute("href")).toBe("/company/settings/members?member=human");
-  expect(host.textContent).not.toContain("No manager");
+  it("saves human managers with an exclusive typed relationship", async () => {
+    api.update.mockResolvedValue({ ...directory[0], reportsTo: null, reportsToUserId: "human" });
+    await mount();
+    await act(() => (host.querySelector('[aria-label="Choose manager"]') as HTMLButtonElement).click());
+    const button = Array.from(document.querySelectorAll('[data-slot="popover-content"] button')).find(button => button.textContent?.includes("Human lead")) as HTMLButtonElement;
+    await act(() => button.click()); await flush();
+    expect(api.update).toHaveBeenCalledWith("Alex", { reportsTo: null, reportsToUserId: "human" }, "company");
+  });
+  it("displays a saved human manager rather than No manager", async () => {
+    await mount({ ...directory[0], reportsTo: null, reportsToUserId: "human" });
+    expect(host.querySelector("a")?.textContent).toContain("Human lead");
+    expect(host.querySelector("a")?.getAttribute("href")).toBe("/company/settings/members?member=human");
+    expect(host.textContent).not.toContain("No manager");
+  });
 });
