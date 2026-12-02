@@ -92,15 +92,25 @@ describe("DotRunnerConnection", () => {
     expect(prompt).toContain("Subscribe again with the same arguments before then");
     expect(prompt).toContain("without a new pairing");
   });
-});
 
-it("shows lost assignment access without claiming activity, completion, or eligibility for replacement", async () => {
-  api.get.mockResolvedValue({ enabled: true, resourceUrl: "https://paperclip.example/mcp/runner",
-    binding: { ...binding, assignment: { status: "authority_unavailable", attentionRequired: true } } });
-  await render();
-  const alert = container.querySelector("[role=alert]")?.textContent;
-  expect(alert).toContain("Assignment access is unavailable");
-  expect(alert).toContain("has not confirmed an external stop or cleared the assignment for replacement work");
-  expect(container.textContent).not.toContain("accepted by Dot");
-  expect(container.textContent).not.toContain("15 minutes");
+  it("shows lost assignment access without claiming activity, completion, or eligibility for replacement", async () => {
+    apiMock.get.mockResolvedValue({
+      enabled: true,
+      resourceUrl: "https://paperclip.example/mcp/runner",
+      binding: {
+        id: "33333333-3333-4333-8333-333333333333",
+        status: "connected",
+        connected: true,
+        subscriptionVerified: true,
+        hasPendingChallenge: false,
+        assignment: { status: "authority_unavailable", attentionRequired: true },
+      },
+    });
+    const el = await renderConnection();
+    const alert = el.querySelector("[role=alert]")?.textContent;
+    expect(alert).toContain("Assignment access is unavailable");
+    expect(alert).toContain("has not confirmed an external stop or cleared the assignment for replacement work");
+    expect(el.textContent).not.toContain("accepted by Dot");
+    expect(el.textContent).not.toContain("15 minutes");
+  });
 });

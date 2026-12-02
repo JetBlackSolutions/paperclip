@@ -20,6 +20,8 @@ export interface RunLivenessFields {
 }
 
 export interface ActiveRunForIssue {
+  /** Paperclip cannot accept operations from this Dot run; external stop is not confirmed. */
+  dotAuthorityUnavailable?: boolean;
   execution?: HeartbeatRun["execution"];
   id: string;
   runtimeMode?: "legacy" | "native";
