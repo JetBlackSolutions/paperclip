@@ -100,6 +100,17 @@ describe("execution truth projection", () => {
     expect(projectSetup(run({ status: "running" })).label).toBe("Confirming execution");
   });
 
+  it("names an external agent's outstanding work instead of an unexplained wait", () => {
+    const projectHeld = (r: ReturnType<typeof run>, held: boolean) => projectExecution(r, undefined, [], undefined, now,
+      undefined, false, undefined, false, undefined, undefined, held);
+    const projection = projectHeld(run({ status: "queued", startedAt: null }), true);
+    expect(projection).toMatchObject({ phase: "queued", label: "Waiting for the agent's earlier work", cause: "external_agent_overlap" });
+    expect(projection.nextAction).toMatch(/starts automatically/);
+    expect(projectHeld(run({ status: "queued", startedAt: null }), false)).toMatchObject({ label: "Queued", cause: null });
+    // Admission does not re-check a run that already started.
+    expect(projectHeld(run({ status: "queued", startedAt: now }), true)).toMatchObject({ label: "Queued", cause: null });
+  });
+
   it("shows maintenance only for admission that has not started", () => {
     startTaskDrain();
     try {
