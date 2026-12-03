@@ -41,7 +41,9 @@ notifications, attachments, search, export, or Slack cutover behavior.
   room, or leave. Anyone can leave, including a viewer and the creator.
   Removals do not erase historical messages. A company channel can be rejoined.
   When the last person leaves, the room and its messages are deleted and its
-  channel name can be used again. Creating a channel with a name that a
+  channel name can be used again. A person who is removed from or suspended in
+  the company leaves all its groups and channels at that moment, and
+  reactivation does not restore them. Their DMs keep both participants. Creating a channel with a name that a
   private channel uses returns 409, so a name collision reveals that the name
   is taken. Ownership transfer, archiving and permanent channel membership
   bans are not included. Do not use company-wide visibility for restricted material.

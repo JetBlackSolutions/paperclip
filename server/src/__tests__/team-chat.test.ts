@@ -8,6 +8,7 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
 import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database.js";
 import { teamChatRoutes } from "../routes/team-chat.js";
 import { HttpError } from "../errors.js";
+import { accessService } from "../services/access.js";
 
 const external = resolveExternalTestDatabaseUrl("PAPERCLIP_TEAM_CHAT_TEST_DATABASE_URL");
 const support = external ? { supported: true } : await getEmbeddedPostgresTestSupport();
@@ -194,5 +195,34 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     await request(app).delete(url(`/rooms/${channel.body.id}/members/${people.alice}`)).set(as("alice")).expect(200);
     await request(app).get(url(`/rooms/${channel.body.id}/messages`)).set(as("alice")).expect(404);
     await request(app).post(url("/rooms")).send({ kind: "channel", name: "short-lived", visibility: "company" }).expect(201);
+  });
+
+  // Otherwise a removed person stays in a room unseen, and reactivation
+  // returns everything posted while they were gone.
+  it("takes a person who leaves the company out of its groups and channels, but keeps their DMs", async () => {
+    people.dana = `dana-${randomUUID()}`;
+    await db.insert(authUsers).values({
+      id: people.dana, name: "dana", email: `${people.dana}@example.test`, createdAt: new Date(), updatedAt: new Date(),
+    });
+    const [membership] = await db.insert(companyMemberships).values({
+      companyId, principalId: people.dana, principalType: "user", membershipRole: "member", status: "active",
+    }).returning();
+    const group = (await request(app).post(url("/rooms")).send({
+      kind: "group", name: "Payroll", memberUserIds: [people.dana, people.chris],
+    }).expect(201)).body.id as string;
+    const solo = await request(app).post(url("/rooms")).set(as("dana"))
+      .send({ kind: "channel", name: "dana-only", visibility: "private" }).expect(201);
+    const dm = (await request(app).post(url("/dms")).set(as("dana")).send({ recipientUserId: people.alice }).expect(200)).body.id as string;
+
+    await accessService(db).archiveMember(companyId, membership!.id);
+    await db.update(companyMemberships).set({ status: "active" }).where(eq(companyMemberships.id, membership!.id));
+
+    await request(app).get(url(`/rooms/${group}/messages`)).set(as("dana")).expect(404);
+    const members = await request(app).get(url(`/rooms/${group}/members`)).expect(200);
+    expect(members.body.members.map((member: { name: string }) => member.name)).toEqual(["alice", "chris"]);
+    await request(app).get(url(`/rooms/${dm}/messages`)).set(as("dana")).expect(200);
+    // The channel only she was in is deleted, so its name is free again.
+    await request(app).get(url(`/rooms/${solo.body.id}/messages`)).set(as("dana")).expect(404);
+    await request(app).post(url("/rooms")).send({ kind: "channel", name: "dana-only", visibility: "private" }).expect(201);
   });
 });

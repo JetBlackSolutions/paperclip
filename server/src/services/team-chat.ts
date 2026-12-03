@@ -7,6 +7,27 @@ import { logActivity, publishActivity, type ActivityPublication } from "./activi
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 const PAGE_SIZE = 50;
 
+/** Call in the transaction that ends a person's active company membership.
+ * They leave the company's groups and channels, so reactivation does not return
+ * a room's history or keep them in it unseen. A DM keeps both participants.
+ * A room nobody is left in is deleted, as when its last member leaves.
+ */
+export async function leaveTeamChatRoomsOnDeparture(tx: Transaction, companyId: string, userId: string) {
+  // Lock rooms before member rows, in the same order as removeMember.
+  const rooms = await tx.select({ id: teamChatRooms.id }).from(teamChatRooms)
+    .innerJoin(teamChatMembers, and(eq(teamChatMembers.companyId, companyId), eq(teamChatMembers.roomId, teamChatRooms.id)))
+    .where(and(eq(teamChatRooms.companyId, companyId), ne(teamChatRooms.kind, "dm"), eq(teamChatMembers.userId, userId)))
+    .orderBy(asc(teamChatRooms.id)).for("update", { of: teamChatRooms });
+  if (!rooms.length) return;
+  const roomIds = rooms.map((room) => room.id);
+  await tx.delete(teamChatMembers).where(and(eq(teamChatMembers.companyId, companyId),
+    eq(teamChatMembers.userId, userId), inArray(teamChatMembers.roomId, roomIds)));
+  const occupied = new Set((await tx.selectDistinct({ roomId: teamChatMembers.roomId }).from(teamChatMembers)
+    .where(and(eq(teamChatMembers.companyId, companyId), inArray(teamChatMembers.roomId, roomIds)))).map((row) => row.roomId));
+  const empty = roomIds.filter((id) => !occupied.has(id));
+  if (empty.length) await tx.delete(teamChatRooms).where(and(eq(teamChatRooms.companyId, companyId), inArray(teamChatRooms.id, empty)));
+}
+
 export function teamChatService(db: Db) {
   function activeMembership(companyId: string) {
     return and(

@@ -31,6 +31,7 @@ import { assertAssignableAgent } from "./agent-assignability.js";
 import { authorizationService, type AuthorizationActor, type AuthorizationResource } from "./authorization.js";
 import { ensureHumanRoleDefaultGrants } from "./principal-access-compatibility.js";
 import { deleteGoogleContentWhenAccessEnds } from "./tool-access/connections/google-content-retention.js";
+import { leaveTeamChatRoomsOnDeparture } from "./team-chat.js";
 
 type MembershipRow = typeof companyMemberships.$inferSelect;
 type GrantInput = {
@@ -57,6 +58,17 @@ export function accessService(db: Db) {
         if (attempt >= 2) throw conflict("Member access changed during cleanup. Try again.", { retryable: true });
       }
     }
+  }
+
+  // Runs in the transaction that ends a person's active company membership.
+  async function sweepDepartingMemberAccess(
+    tx: Parameters<Parameters<Db["transaction"]>[0]>[0],
+    companyId: string,
+    userId: string,
+    now: Date,
+  ) {
+    await sweepMemberConnectionAccess(tx, companyId, userId, now);
+    await leaveTeamChatRoomsOnDeparture(tx, companyId, userId);
   }
 
   async function sweepMemberConnectionAccess(
@@ -606,7 +618,7 @@ export function accessService(db: Db) {
 
       const now = new Date();
       if (existing.status === "active" && nextStatus !== "active" && existing.principalType === "user") {
-        await sweepMemberConnectionAccess(tx, companyId, existing.principalId, now);
+        await sweepDepartingMemberAccess(tx, companyId, existing.principalId, now);
       }
       const updated = await tx
         .update(companyMemberships)
@@ -749,7 +761,7 @@ export function accessService(db: Db) {
       await assertAssignableArchiveTarget(companyId, input.reassignment, tx);
 
       const now = new Date();
-      await sweepMemberConnectionAccess(tx, companyId, existing.principalId, now);
+      await sweepDepartingMemberAccess(tx, companyId, existing.principalId, now);
       const assignmentPatch = {
         assigneeAgentId: input.reassignment?.assigneeAgentId ?? null,
         assigneeUserId: input.reassignment?.assigneeUserId ?? null,
@@ -898,7 +910,7 @@ export function accessService(db: Db) {
       if (toArchive.length > 0) {
         const now = new Date();
         for (const membership of toArchive) {
-          await sweepMemberConnectionAccess(tx, membership.companyId, membership.principalId, now);
+          await sweepDepartingMemberAccess(tx, membership.companyId, membership.principalId, now);
         }
         await tx
           .update(companyMemberships)
@@ -1220,7 +1232,7 @@ export function accessService(db: Db) {
         existing.status !== "suspended" &&
         nextStatus === "suspended"
       ) {
-        await sweepMemberConnectionAccess(tx, companyId, existing.principalId, now);
+        await sweepDepartingMemberAccess(tx, companyId, existing.principalId, now);
       }
 
       const updated = await tx
