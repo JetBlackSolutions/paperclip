@@ -4,6 +4,7 @@ import { TeamChatRoomControls, TeamChatRoomPeople } from "./TeamChatRooms";
 import type { TeamChatContact, TeamChatRoom, TeamChatMessage } from "@paperclipai/shared";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { accessApi } from "../api/access";
 import { ApiError } from "../api/api-error";
 import { teamChatApi } from "../api/team-chat";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
@@ -12,6 +13,7 @@ import { formatDateTime } from "../lib/utils";
 import { useResolvedViewerId } from "../hooks/useResolvedViewerId";
 import { useAccountBoundMutation } from "../hooks/useAccountBoundMutation";
 import { createUuid } from "../lib/uuid";
+import { queryKeys } from "../lib/queryKeys";
 
 const roomsKey = (viewerId: string, companyId: string) => ["team-chat", viewerId, companyId, "rooms"] as const;
 const messagesKey = (viewerId: string, companyId: string, roomId: string) => ["team-chat", viewerId, companyId, roomId, "messages"] as const;
@@ -20,7 +22,7 @@ function ErrorText({ error }: { error: Error | null }) {
   return error ? <p role="alert" className="text-sm text-destructive">{error.message}</p> : null;
 }
 
-function Conversation({ viewerId, companyId, room, contacts, onLeft }: { viewerId: string; companyId: string; room: TeamChatRoom; contacts: TeamChatContact[]; onLeft: () => Promise<void> }) {
+function Conversation({ viewerId, companyId, room, contacts, canSend, onLeft }: { viewerId: string; companyId: string; room: TeamChatRoom; contacts: TeamChatContact[]; canSend: boolean; onLeft: () => Promise<void> }) {
   const queryClient = useQueryClient();
   const key = messagesKey(viewerId, companyId, room.id);
   const latest = useQuery({ queryKey: key, queryFn: () => teamChatApi.messages(companyId, room.id), refetchInterval: 5000, retry: false });
@@ -118,7 +120,7 @@ function Conversation({ viewerId, companyId, room, contacts, onLeft }: { viewerI
       </ol>
       <div ref={end} />
     </div>}
-    {loaded && <form className="space-y-2" onSubmit={submit}>
+    {canSend && loaded && <form className="space-y-2" onSubmit={submit}>
       <label htmlFor="team-chat-message" className="text-sm font-medium">Message</label>
       <Textarea id="team-chat-message" value={body} maxLength={10000} onChange={(event) => setBody(event.target.value)} disabled={send.isPending} />
       <ErrorText error={send.error} />
@@ -141,6 +143,9 @@ function CompanyTeamChat({ viewerId, companyId }: { viewerId: string; companyId:
       setRecipient("");
     },
   });
+  const access = useQuery({ queryKey: queryKeys.access.currentBoardAccess, queryFn: () => accessApi.getCurrentBoardAccess() });
+  // The server refuses every Team Chat write from a viewer, so offer them none.
+  const viewOnly = access.data?.memberships?.find((membership) => membership.companyId === companyId && membership.status === "active")?.membershipRole === "viewer";
   const selected = rooms.data?.find((room) => room.id === roomId);
   return <div className="grid min-w-0 grid-cols-1 divide-y divide-border md:grid-cols-(--gtc-team-chat) md:divide-x md:divide-y-0">
     <aside aria-label="Team Chat conversations" className="min-w-0 space-y-4 p-4">
@@ -149,7 +154,8 @@ function CompanyTeamChat({ viewerId, companyId }: { viewerId: string; companyId:
         <p className="text-sm text-muted-foreground">Talk with people, without starting an agent run.</p>
       </header>
       <ErrorText error={rooms.error ?? contacts.error} />
-      {!rooms.isError && !contacts.isError && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); if (recipient && !openDm.isPending) openDm.mutate(undefined); }}>
+      {viewOnly && <p className="text-sm text-muted-foreground">You have view-only access. You can read conversations you are in, but not send messages or start conversations.</p>}
+      {!viewOnly && !rooms.isError && !contacts.isError && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); if (recipient && !openDm.isPending) openDm.mutate(undefined); }}>
         <label htmlFor="team-chat-recipient" className="block text-sm font-medium">New direct message</label>
         <select id="team-chat-recipient" value={recipient} onChange={(event) => setRecipient(event.target.value)} className="w-full rounded-md border border-input bg-background p-2 text-sm" disabled={openDm.isPending}>
           <option value="">Choose a person</option>
@@ -158,7 +164,7 @@ function CompanyTeamChat({ viewerId, companyId }: { viewerId: string; companyId:
         <Button type="submit" variant="outline" size="sm" disabled={!recipient || openDm.isPending}>Open DM</Button>
         <ErrorText error={openDm.error} />
       </form>}
-      {!rooms.isError && !contacts.isError && <TeamChatRoomControls scope={{ viewerId, companyId }} contacts={contacts.data ?? []} onOpened={async (id) => {
+      {!viewOnly && !rooms.isError && !contacts.isError && <TeamChatRoomControls scope={{ viewerId, companyId }} contacts={contacts.data ?? []} onOpened={async (id) => {
         await client.invalidateQueries({ queryKey: roomsKey(viewerId, companyId) });
         setRoomId(id);
       }} />}
@@ -178,7 +184,7 @@ function CompanyTeamChat({ viewerId, companyId }: { viewerId: string; companyId:
     </aside>
     {/* A failed background refresh keeps the cached rooms, so the open
         conversation, its draft and loaded history stay mounted. */}
-    {selected ? <Conversation key={selected.id} viewerId={viewerId} companyId={companyId} room={selected} contacts={contacts.data ?? []} onLeft={async () => {
+    {selected ? <Conversation key={selected.id} viewerId={viewerId} companyId={companyId} room={selected} contacts={contacts.data ?? []} canSend={!viewOnly} onLeft={async () => {
       setRoomId(undefined);
       client.removeQueries({ queryKey: messagesKey(viewerId, companyId, selected.id) });
       await client.invalidateQueries({ queryKey: roomsKey(viewerId, companyId) });

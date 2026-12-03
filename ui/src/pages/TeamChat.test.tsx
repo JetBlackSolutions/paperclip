@@ -16,6 +16,7 @@ const fixture = vi.hoisted(() => ({
   openDm: vi.fn(),
   messages: vi.fn(),
   send: vi.fn(),
+  access: vi.fn(),
   discover: vi.fn(),
   join: vi.fn(),
 }));
@@ -23,6 +24,7 @@ vi.mock("../context/CompanyContext", () => ({ useCompany: () => ({ selectedCompa
 vi.mock("../context/BreadcrumbContext", () => ({ useBreadcrumbs: () => ({ setBreadcrumbs: fixture.breadcrumbs }) }));
 vi.mock("../hooks/useResolvedViewerId", () => ({ useResolvedViewerId: () => ({ loaded: true, userId: fixture.viewerId }) }));
 vi.mock("../api/team-chat", () => ({ teamChatApi: fixture }));
+vi.mock("../api/access", () => ({ accessApi: { getCurrentBoardAccess: fixture.access } }));
 
 let host: HTMLDivElement;
 let root: Root;
@@ -31,6 +33,7 @@ beforeEach(() => {
   fixture.viewerId = "alice";
   vi.clearAllMocks();
   fixture.contacts.mockResolvedValue([{ userId: "bob", name: "Bob" }]);
+  fixture.access.mockResolvedValue({ memberships: [{ companyId: "company", status: "active", membershipRole: "operator" }] });
   fixture.rooms.mockResolvedValue([{ id: "dm", name: "Bob", kind: "dm", updatedAt: "2026-01-01T00:00:00Z" }]);
   fixture.messages.mockResolvedValue({ messages: [
     { id: "1", authorUserId: "bob", authorName: "Bob", body: "<b>plain text</b>", createdAt: "2026-01-01T00:00:00Z" },
@@ -285,4 +288,16 @@ it("joins a discoverable company channel from the browser and opens it", async (
     expect(fixture.join).toHaveBeenCalledWith("company", "general");
     expect(fixture.messages).toHaveBeenCalledWith("company", "general");
   });
+});
+
+it("offers a viewer no Team Chat actions the server would refuse", async () => {
+  fixture.access.mockResolvedValue({ memberships: [{ companyId: "company", status: "active", membershipRole: "viewer" }] });
+  await render();
+  await waitForText("You have view-only access");
+  expect(host.querySelector("#team-chat-recipient")).toBeNull();
+  expect(host.textContent).not.toContain("Create a group or channel");
+  expect(host.textContent).not.toContain("Browse company channels");
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+  await waitForText("<b>plain text</b>");
+  expect(host.querySelector("textarea#team-chat-message")).toBeNull();
 });

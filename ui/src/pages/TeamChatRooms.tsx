@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CreateTeamChatRoom, TeamChatContact, TeamChatRoom } from "@paperclipai/shared";
 import { Button } from "@/components/ui/button";
@@ -116,6 +116,7 @@ export function TeamChatRoomPeople({ scope, room, contacts, onLeft }: {
     queryKey: key, queryFn: () => teamChatApi.members(scope.companyId, room.id),
     enabled: open, retry: false, refetchInterval: open ? 8000 : false,
   });
+  const memberIds = useMemo(() => new Set(members.data?.members.map((member) => member.userId)), [members.data]);
   const add = useAccountBoundMutation({
     mutationFn: (target: string) => teamChatApi.addMember(scope.companyId, room.id, target),
     onSuccess: async () => {
@@ -148,7 +149,7 @@ export function TeamChatRoomPeople({ scope, room, contacts, onLeft }: {
         <label className="text-sm" htmlFor={id}>Invite a person</label>
         <select id={id} value={invite} onChange={(event) => setInvite(event.target.value)} className={control}>
           <option value="">Choose a person</option>
-          {contacts.filter((person) => !members.data?.members.some((member) => member.userId === person.userId)).map((person) =>
+          {contacts.filter((person) => !memberIds.has(person.userId)).map((person) =>
             <option key={person.userId} value={person.userId}>{person.name}</option>)}
         </select>
         <Button type="submit" size="sm" disabled={!invite || add.isPending}>Add</Button>
