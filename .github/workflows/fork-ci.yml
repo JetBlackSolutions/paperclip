@@ -1,0 +1,103 @@
+name: Fork CI
+
+# JetBlackSolutions fork only. pr.yml calls upstream's trusted workflow, which
+# needs upstream's AWS runner group and never runs here. This workflow runs the
+# same entry points on GitHub-hosted runners. Upstream syncs do not touch it.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  NPM_CONFIG_AUDIT: "false"
+  NPM_CONFIG_FUND: "false"
+  NPM_CONFIG_UPDATE_NOTIFIER: "false"
+
+jobs:
+  typecheck:
+    name: Typecheck
+    if: github.repository == 'JetBlackSolutions/paperclip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: 9.15.4
+      - name: Prepare workspace
+        run: node scripts/agent-preflight.mjs --skip-rust-debug
+      - name: Typecheck
+        env:
+          NODE_OPTIONS: --max-old-space-size=12288
+        run: pnpm -r typecheck
+
+  build:
+    name: Build
+    if: github.repository == 'JetBlackSolutions/paperclip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: 9.15.4
+      - name: Prepare workspace
+        run: node scripts/agent-preflight.mjs --skip-rust-debug
+      - name: Build
+        env:
+          NODE_OPTIONS: --max-old-space-size=12288
+        run: pnpm build
+
+  test:
+    name: Affected tests
+    if: github.repository == 'JetBlackSolutions/paperclip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: 9.15.4
+      - name: Prepare workspace
+        run: node scripts/agent-preflight.mjs --skip-rust-debug
+      # Exit 2 means the selection cannot prove the change; run the full suite
+      # instead of reporting a pass.
+      - name: Run affected tests
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base="$BASE"
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then base="HEAD~1"; fi
+          set +e
+          pnpm verify --base "$base" --no-cache
+          status=$?
+          set -e
+          if [ "$status" -eq 2 ]; then
+            echo "::notice::The affected-test selection needs broader coverage; running the full suite."
+            pnpm verify --full --no-cache
+          else
+            exit "$status"
+          fi
