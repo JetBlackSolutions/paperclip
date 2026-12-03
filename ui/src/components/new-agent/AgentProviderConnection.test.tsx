@@ -67,7 +67,7 @@ afterEach(() => {
   host.remove();
 });
 
-function renderConnection(adapterType: "antigravity_runtime" | "claude_local" | "codex_local", localEnvironment: boolean, presentation: boolean | "other-models" = false, onComplete = vi.fn()) {
+function renderConnection(adapterType: "antigravity_runtime" | "claude_local" | "codex_local", localEnvironment: boolean, presentation: boolean | "other-models" = false, onComplete = vi.fn(), preparingEnvironment = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const provider = adapterType === "antigravity_runtime" ? "google" : adapterType === "claude_local" ? "anthropic" : "openai";
   flushSync(() => {
@@ -85,6 +85,7 @@ function renderConnection(adapterType: "antigravity_runtime" | "claude_local" | 
           managedAccount={{
             defaultAccountDialog: presentation === true,
             inlineOpenAiSubscription: presentation === "other-models",
+            preparingEnvironment,
             intent: {
               provider,
               method: "subscription",
@@ -302,6 +303,16 @@ describe("Connect account dialog on a server without subscription sign-in", () =
     flushSync(() => button("Connect")!.click());
     await vi.waitFor(() => expect(complete).toHaveBeenCalled());
     expect(mocks.createConnection.mock.calls.at(-1)![1]).toMatchObject({ method: "api_key", apiKey: "test-api-key" });
+  });
+
+  it("keeps the subscription option while the environments are still loading", async () => {
+    mocks.healthGet.mockResolvedValue(hostedHealth);
+    renderConnection("codex_local", false, false, vi.fn(), true);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(host.querySelector('input[type="password"]')).toBeNull();
+    expect(host.textContent).not.toContain("so this account connects with an API key");
+    renderConnection("codex_local", false, false, vi.fn(), false);
+    await vi.waitFor(() => expect(host.querySelector('input[type="password"]')).toBeTruthy());
   });
 
   it("says why the subscription option is unavailable when the person switches back to it", async () => {
