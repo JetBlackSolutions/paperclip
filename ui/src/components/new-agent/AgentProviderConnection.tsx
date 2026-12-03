@@ -193,8 +193,9 @@ export function AgentProviderConnection({
   const authMethod = method === "api" ? "api_key" : "subscription";
   // On a server that cannot run a provider sign-in, the subscription option has no way forward.
   // Wait for health: it decides whether local or hosted sign-in is available.
-  const subscriptionUnavailable = Boolean(managedAccount) && !canLogin && !canUseLocalLogin
-    && !(needsHealth && health.isPending);
+  // Decided only once the environments are known: while they load, no environment can sign in yet.
+  const subscriptionUnavailable = Boolean(managedAccount) && !managedAccount?.preparingEnvironment
+    && !canLogin && !canUseLocalLogin && !(needsHealth && health.isPending);
   const methodChosenByPerson = useRef(false);
   const canSwitchMethod = Boolean(managedAccount) && !managedAccount?.fixedMethod;
   useEffect(() => {
