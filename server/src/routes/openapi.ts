@@ -1484,8 +1484,6 @@ const PUBLIC_OPERATIONS = new Set([
 ]);
 
 const BOARD_ONLY_PREFIXES = [
-  // Team Chat needs a signed-in person (session); agents and API keys get 403.
-  "/api/companies/{companyId}/team-chat/",
   "/api/companies/{companyId}/accounting/",
   "/api/announcements/",
   "/api/auth/",
@@ -1802,9 +1800,11 @@ function operationKey(method: string, path: string) {
 }
 
 function isVoiceSessionOperation(path: string) { return /^\/api\/companies\/\{companyId\}\/voice-(sessions|callbacks|phone|history)(?:\/|$)/.test(path); }
+// Team Chat needs a signed-in person; agents and board API keys get 403.
+function isTeamChatOperation(path: string) { return path.startsWith("/api/companies/{companyId}/team-chat/"); }
 
 function isBoardOnlyOperation(method: string, path: string) {
-  if (isVoiceSessionOperation(path)) return true;
+  if (isVoiceSessionOperation(path) || isTeamChatOperation(path)) return true;
   const key = operationKey(method, path);
   if (BOARD_ONLY_OPERATIONS.has(key)) return true;
   return BOARD_ONLY_PREFIXES.some((prefix) => path.startsWith(prefix));
@@ -1942,7 +1942,7 @@ function applyDocumentFixups(document: any): any {
                 ? { actor: "board_or_agent" }
                 : { actor: "public" };
 
-      if (isVoiceSessionOperation(path)) {
+      if (isVoiceSessionOperation(path) || isTeamChatOperation(path)) {
         operation.security = [{[BOARD_SESSION_AUTH_SCHEME]: []}];
         operation["x-paperclip-authorization"] = {actor: "board", sessionBound: true};
       }

@@ -1313,6 +1313,14 @@ describe("openapi routes", () => {
     ).toBeUndefined();
   });
 
+  it("documents Team Chat as signed-in session only", () => {
+    const {spec} = loadSpecRoutes();
+    for (const [path, method] of [["/api/companies/{companyId}/team-chat/contacts", "get"], ["/api/companies/{companyId}/team-chat/rooms/{roomId}/messages", "post"]] as const) {
+      expect(spec.paths[path][method].security).toEqual([{BoardSessionAuth: []}]);
+      expect(spec.paths[path][method]["x-paperclip-authorization"]).toEqual({actor: "board", sessionBound: true});
+    }
+  });
+
   it("documents session-bound voice authority without durable credentials", () => {
     const {spec} = loadSpecRoutes();
     const start = spec.paths["/api/companies/{companyId}/voice-sessions"].post;
