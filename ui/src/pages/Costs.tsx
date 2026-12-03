@@ -1053,13 +1053,13 @@ export function Costs({
                   <MetricTile
                     label="Paused agents"
                     value={String(budgetData?.pausedAgentCount ?? 0)}
-                    subtitle="Agents with a budget policy"
+                    subtitle="By a budget limit or manually"
                     icon={Coins}
                   />
                   <MetricTile
                     label="Paused projects"
                     value={String(budgetData?.pausedProjectCount ?? 0)}
-                    subtitle="Projects with a budget policy"
+                    subtitle="By a budget limit or manually"
                     icon={DollarSign}
                   />
                 </CardContent>
