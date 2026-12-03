@@ -222,3 +222,40 @@ it("keeps history and the draft through a failed message poll, and hides them wh
   expect(host.querySelector('[aria-label="Messages"]')).toBeNull();
   expect(host.querySelector("textarea#team-chat-message")).toBeNull();
 });
+
+it("ignores an earlier-history response that finishes after a history restart", async () => {
+  // Keep the signed-in session cached while the slow request is in flight.
+  client.setQueryDefaults(queryKeys.auth.session, { gcTime: Infinity });
+  client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
+  const message = (id: string, minute: number) => ({
+    id, authorUserId: "bob", authorName: "Bob", body: `message ${id}`, createdAt: `2026-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`,
+  });
+  let finishOlder: (page: { messages: ReturnType<typeof message>[]; nextBefore: string | null }) => void = () => {};
+  fixture.messages.mockImplementation((_company: string, _room: string, before?: string) => before === "cursor"
+    ? new Promise((resolve) => { finishOlder = resolve; })
+    : Promise.resolve({ messages: [message("2", 2), message("3", 3)], nextBefore: "cursor" }));
+  await render();
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+  await waitForText("message 3");
+  client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
+  await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Load earlier messages")!.click());
+  await vi.waitFor(() => expect(fixture.messages).toHaveBeenCalledWith("company", "dm", "cursor"));
+
+  // While that request is in flight, a poll finds a page that does not join the history.
+  fixture.messages.mockImplementation(async (_company: string, _room: string, before?: string) => before
+    ? { messages: [], nextBefore: null }
+    : { messages: [message("8", 8), message("9", 9)], nextBefore: "cursor-8" });
+  await act(async () => client.refetchQueries({ queryKey: ["team-chat", "alice", "company", "dm", "messages"] }));
+  await waitForText("message 9");
+  client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
+  await act(async () => finishOlder({ messages: [message("1", 1)], nextBefore: null }));
+  // Mutation callbacks run on a timer, so let it fire.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  const bodies = [...host.querySelectorAll('[aria-label="Messages"] li p')].map((node) => node.textContent);
+  expect(bodies).toEqual(["message 8", "message 9"]);
+  expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Load earlier messages")).toBe(true);
+});

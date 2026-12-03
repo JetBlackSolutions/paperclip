@@ -42,9 +42,13 @@ function Conversation({ viewerId, companyId, room }: { viewerId: string; company
       ]);
     },
   });
+  // Bumped when a history gap restarts pagination, so an earlier-history
+  // response already in flight cannot restore the old pages.
+  const generation = useRef(0);
   const fetchOlder = useAccountBoundMutation({
-    mutationFn: (before: string) => teamChatApi.messages(companyId, room.id, before),
-    onSuccess: (page) => {
+    mutationFn: ({ before }: { before: string; generation: number }) => teamChatApi.messages(companyId, room.id, before),
+    onSuccess: (page, requested) => {
+      if (requested.generation !== generation.current) return;
       setOlder((previous) => [...page.messages, ...previous]);
       setCursor(page.nextBefore);
     },
@@ -61,6 +65,7 @@ function Conversation({ viewerId, companyId, room }: { viewerId: string; company
     // load without a gap.
     const retained = new Set([...older, ...polled].map((message) => message.id));
     if (retained.size && page.nextBefore && !page.messages.some((message) => retained.has(message.id))) {
+      generation.current += 1;
       setOlder([]);
       setCursor(undefined);
       setPolled(page.messages);
@@ -96,7 +101,7 @@ function Conversation({ viewerId, companyId, room }: { viewerId: string; company
       const area = scrollArea.current;
       if (area) shouldFollow.current = area.scrollHeight - area.scrollTop - area.clientHeight < 64;
     }} className="min-h-32 max-h-(--sz-team-chat-history-max) flex-1 space-y-4 overflow-y-auto rounded-md border border-border p-3">
-      {before && <Button type="button" size="sm" variant="outline" onClick={() => fetchOlder.mutate(before)} disabled={fetchOlder.isPending}>Load earlier messages</Button>}
+      {before && <Button type="button" size="sm" variant="outline" onClick={() => fetchOlder.mutate({ before, generation: generation.current })} disabled={fetchOlder.isPending}>Load earlier messages</Button>}
       <ErrorText error={fetchOlder.error} />
       {latest.isPending ? <p className="text-sm text-muted-foreground">Loading messages…</p> : null}
       {!latest.isPending && !messages.length ? <p className="text-sm text-muted-foreground">No messages yet. Start the conversation.</p> : null}
