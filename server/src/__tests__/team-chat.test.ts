@@ -45,7 +45,8 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     app.use(express.json());
     app.use((req, _res, next) => {
       const actor = req.get("x-test-actor") ?? "alice";
-      req.actor = actor === "agent" ? { type: "agent", companyId, source: "agent_key", agentId: randomUUID() }
+      req.actor = actor === "anonymous" ? { type: "none", source: "none" }
+        : actor === "agent" ? { type: "agent", companyId, source: "agent_key", agentId: randomUUID() }
         : { type: "board", userId: people[actor === "key" ? "alice" : actor],
             companyIds: actor === "guest" ? [otherId] : [companyId],
             source: actor === "key" ? "board_key" : "session",
@@ -69,6 +70,8 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     await request(app).get(url("/contacts")).set(as("guest")).expect(403);
     await request(app).get(url("/contacts")).set(as("agent")).expect(403);
     await request(app).get(url("/contacts")).set(as("key")).expect(403);
+    // A signed-out caller gets the same 401 as other company routes.
+    await request(app).get(url("/contacts")).set(as("anonymous")).expect(401);
     await request(app).post(url("/dms")).set(as("viewer")).send({ recipientUserId: people.alice }).expect(403);
     await request(app).post(url("/dms")).send({ recipientUserId: people.former }).expect(404);
   });

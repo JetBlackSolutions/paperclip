@@ -5,7 +5,7 @@ import { z } from "zod";
 import { badRequest, forbidden } from "../errors.js";
 import { validate } from "../middleware/validate.js";
 import { teamChatService } from "../services/team-chat.js";
-import { assertBoard, assertCompanyAccess } from "./authz.js";
+import { assertAuthenticated, assertBoard, assertCompanyAccess } from "./authz.js";
 
 const roomPrefix = "/companies/:companyId/team-chat";
 const uuid = z.uuid();
@@ -24,6 +24,7 @@ export function teamChatRoutes(db: Db, service = teamChatService(db)) {
   });
 
   function context(req: Request) {
+    assertAuthenticated(req);
     assertBoard(req);
     const { source, userId } = req.actor;
     if (!userId || (source !== "session" && source !== "cloud_tenant")) {
