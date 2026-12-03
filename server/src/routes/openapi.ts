@@ -70,6 +70,8 @@ import {
   createTeamDmSchema,
   sendTeamChatMessageSchema,
   teamChatPageSchema,
+  createTeamChatRoomSchema,
+  teamChatRoomMemberSchema,
   markIssueReadSchema,
   agentCommentaryQuerySchema,
   AGENT_PALETTE_IDS,
@@ -1725,6 +1727,7 @@ const INSTANCE_ADMIN_OPERATIONS = new Set([
 ]);
 
 const CREATED_OPERATIONS = new Set([
+  "POST /api/companies/{companyId}/team-chat/rooms",
   "POST /api/companies/{companyId}/agent-setup-progress",
   "POST /api/adapters/install",
   "POST /api/companies/{companyId}/agent-hires",
@@ -6419,6 +6422,54 @@ registry.registerPath({
   description: `${teamChatAccess} Only participants can send; viewers get 403. A retry with the same clientId and body returns the original message; a changed body returns 409. Message text is never written to logs or the activity log.`,
   request: { params: teamChatRoomParams, body: jsonBody(sendTeamChatMessageSchema) },
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+
+registry.registerPath({
+  method: "post", path: "/api/companies/{companyId}/team-chat/rooms", tags: ["team-chat"],
+  summary: "Create a group or channel",
+  description: `${teamChatAccess} Creates an invite-only group (at least two other active members) or a private or company channel with a unique name. Viewers get 403; a taken channel name returns 409.`,
+  request: { params: teamChatParams, body: jsonBody(createTeamChatRoomSchema) },
+  responses: { 201: { ...r.ok(), description: "Room created" }, 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+
+registry.registerPath({
+  method: "get", path: "/api/companies/{companyId}/team-chat/channels", tags: ["team-chat"],
+  summary: "Browse company channels",
+  description: `${teamChatAccess} Lists company-visible channels the caller has not joined. Private channels and groups are never listed.`,
+  request: { params: teamChatParams },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
+});
+
+registry.registerPath({
+  method: "post", path: "/api/companies/{companyId}/team-chat/rooms/{roomId}/join", tags: ["team-chat"],
+  summary: "Join a company channel",
+  description: `${teamChatAccess} Only company-visible channels can be joined; groups, DMs and private channels return 404. Viewers get 403.`,
+  request: { params: teamChatRoomParams },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "get", path: "/api/companies/{companyId}/team-chat/rooms/{roomId}/members", tags: ["team-chat"],
+  summary: "List a group or channel's members",
+  description: `${teamChatAccess} Only participants can read the list. Also says whether the caller can manage or leave the room.`,
+  request: { params: teamChatRoomParams },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post", path: "/api/companies/{companyId}/team-chat/rooms/{roomId}/members", tags: ["team-chat"],
+  summary: "Add a member to a group or channel",
+  description: `${teamChatAccess} The room creator, or a company owner or admin in the room, can add an active company member.`,
+  request: { params: teamChatRoomParams, body: jsonBody(teamChatRoomMemberSchema) },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "delete", path: "/api/companies/{companyId}/team-chat/rooms/{roomId}/members/{targetUserId}", tags: ["team-chat"],
+  summary: "Remove a member or leave a room",
+  description: `${teamChatAccess} Anyone can leave. A manager can remove others. A room left empty is deleted with its messages.`,
+  request: { params: z.object({ companyId: z.string(), roomId: z.string().uuid(), targetUserId: z.string() }) },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
 });
 
 // ─── Agent feedback ──────────────────────────────────────────────────────────

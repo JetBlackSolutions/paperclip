@@ -63,32 +63,32 @@ export function teamChatRoutes(db: Db, service = teamChatService(db)) {
   });
 
 
-  router.post(roomPrefix + "/rooms", validate(createTeamChatRoomSchema), async (req, res) => {
+  router.post("/companies/:companyId/team-chat/rooms", validate(createTeamChatRoomSchema), async (req, res) => {
     const { companyId, userId } = context(req);
     res.status(201).json(await service.createRoom(companyId, userId, req.body));
   });
 
-  router.get(roomPrefix + "/channels", async (req, res) => {
+  router.get("/companies/:companyId/team-chat/channels", async (req, res) => {
     const { companyId, userId } = context(req);
     res.json(await service.discover(companyId, userId));
   });
 
-  router.post(roomPrefix + "/rooms/:roomId/join", async (req, res) => {
+  router.post("/companies/:companyId/team-chat/rooms/:roomId/join", async (req, res) => {
     const { companyId, userId } = context(req);
     res.json(await service.join(companyId, resourceId(req.params.roomId), userId));
   });
 
-  router.get(roomPrefix + "/rooms/:roomId/members", async (req, res) => {
+  router.get("/companies/:companyId/team-chat/rooms/:roomId/members", async (req, res) => {
     const { companyId, userId } = context(req);
     res.json(await service.members(companyId, resourceId(req.params.roomId), userId));
   });
 
-  router.post(roomPrefix + "/rooms/:roomId/members", validate(teamChatRoomMemberSchema), async (req, res) => {
+  router.post("/companies/:companyId/team-chat/rooms/:roomId/members", validate(teamChatRoomMemberSchema), async (req, res) => {
     const { companyId, userId } = context(req);
     res.json(await service.addMember(companyId, resourceId(req.params.roomId), userId, req.body.userId));
   });
 
-  router.delete(roomPrefix + "/rooms/:roomId/members/:targetUserId", async (req, res) => {
+  router.delete("/companies/:companyId/team-chat/rooms/:roomId/members/:targetUserId", async (req, res) => {
     const { companyId, userId } = context(req);
     const target = teamChatUserIdSchema.safeParse(req.params.targetUserId);
     if (!target.success) throw badRequest("Invalid member ID");
