@@ -49,7 +49,7 @@ export function teamChatService(db: Db) {
 
   // The creator manages a group or channel. A company owner or admin in the
   // room can too, so a room does not lose its manager when the creator leaves.
-  function canManageRoom(room: { kind: string; createdBy: string | null }, userId: string, role: string) {
+  function canManageRoom(room: { kind: string; createdBy: string | null }, userId: string, role: string | null) {
     return room.kind !== "dm" && role !== "viewer" && (room.createdBy === userId || role === "owner" || role === "admin");
   }
 
