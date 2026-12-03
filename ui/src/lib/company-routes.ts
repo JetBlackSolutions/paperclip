@@ -26,6 +26,7 @@ const BOARD_ROUTE_ROOTS = new Set([
   "decisions",
   "inbox",
   "board-chat",
+  "team-chat",
   "artifacts",
   "u",
   "design-guide",

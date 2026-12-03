@@ -396,6 +396,8 @@
   --sz-folder-rail: 13.25rem;
   --sz-folder-sheet-max: 80dvh;
   --sz-tweak-panel-max: 70vh; /* Task Chat Redesign dev tweak panel scroll cap. */
+  --sz-team-chat-history-max: 55vh; /* Team Chat message history scroll cap. */
+  --gtc-team-chat: minmax(13rem, 1fr) 3fr; /* Team Chat conversation list and open conversation. */
 
   /* New-task dialog geometry inputs and gap tokens. The derived top/height
      calculations live on the dialog element so runtime Visual Viewport

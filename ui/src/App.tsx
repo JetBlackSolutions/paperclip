@@ -105,6 +105,7 @@ const Costs = lazy(() => import("./pages/Costs").then((module) => ({ default: mo
 const WhatNeedsMe = lazy(() => import("./pages/WhatNeedsMe").then((module) => ({ default: module.WhatNeedsMe })));
 const DecisionQueuePage = lazy(() => import("./pages/DecisionQueuePage").then((module) => ({ default: module.DecisionQueuePage })));
 const BoardChat = lazy(() => import("./pages/BoardChat").then((module) => ({ default: module.BoardChat })));
+const TeamChat = lazy(() => import("./pages/TeamChat").then((module) => ({ default: module.TeamChat })));
 const CompanySettings = lazy(() => import("./pages/CompanySettings").then((module) => ({ default: module.CompanySettings })));
 const CompanyConnections = lazy(() => import("./pages/CompanyConnections").then((module) => ({ default: module.CompanyConnections })));
 const CompanyEnvironments = lazy(() => import("./pages/CompanyEnvironments").then((module) => ({ default: module.CompanyEnvironments })));
@@ -160,6 +161,7 @@ function boardRoutes(streamlinedUiEnabled: boolean, combinedInboxTasksEnabled: b
     <>
       <Route index element={<CompanyHomeRedirect />} />
       <Route path="dashboard" element={<Dashboard />} />
+      <Route path="team-chat" element={<TeamChat />} />
       {/* Areas of responsibility (experimental): home when the flag is on. */}
       <Route element={<ResponsibilitiesGate />}>
         <Route path="responsibilities" element={<Responsibilities />} />

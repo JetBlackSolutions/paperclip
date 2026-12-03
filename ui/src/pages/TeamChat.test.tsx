@@ -1,0 +1,261 @@
+// @vitest-environment jsdom
+
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { TeamChat } from "./TeamChat";
+import { queryKeys } from "../lib/queryKeys";
+import { ApiError } from "../api/api-error";
+
+const fixture = vi.hoisted(() => ({
+  viewerId: "alice",
+  breadcrumbs: vi.fn(),
+  contacts: vi.fn(),
+  rooms: vi.fn(),
+  openDm: vi.fn(),
+  messages: vi.fn(),
+  send: vi.fn(),
+}));
+vi.mock("../context/CompanyContext", () => ({ useCompany: () => ({ selectedCompanyId: "company" }) }));
+vi.mock("../context/BreadcrumbContext", () => ({ useBreadcrumbs: () => ({ setBreadcrumbs: fixture.breadcrumbs }) }));
+vi.mock("../hooks/useResolvedViewerId", () => ({ useResolvedViewerId: () => ({ loaded: true, userId: fixture.viewerId }) }));
+vi.mock("../api/team-chat", () => ({ teamChatApi: fixture }));
+
+let host: HTMLDivElement;
+let root: Root;
+let client: QueryClient;
+beforeEach(() => {
+  fixture.viewerId = "alice";
+  vi.clearAllMocks();
+  fixture.contacts.mockResolvedValue([{ userId: "bob", name: "Bob" }]);
+  fixture.rooms.mockResolvedValue([{ id: "dm", name: "Bob", kind: "dm", updatedAt: "2026-01-01T00:00:00Z" }]);
+  fixture.messages.mockResolvedValue({ messages: [
+    { id: "1", authorUserId: "bob", authorName: "Bob", body: "<b>plain text</b>", createdAt: "2026-01-01T00:00:00Z" },
+  ], nextBefore: null });
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  client.clear();
+  host.remove();
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+});
+async function render() {
+  await act(async () => root.render(<QueryClientProvider client={client}><TeamChat /></QueryClientProvider>));
+}
+async function waitForText(text: string) {
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(host.textContent).toContain(text);
+  });
+}
+
+it("opens a human DM from Team Chat and renders message bodies literally", async () => {
+  await render();
+  await waitForText("Bob");
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+  await waitForText("<b>plain text</b>");
+  expect(host.querySelector("ol b")).toBeNull();
+  expect(fixture.messages).toHaveBeenCalledWith("company", "dm");
+  expect(host.querySelector('textarea[aria-label="Message"], textarea#team-chat-message')).not.toBeNull();
+});
+
+it("does not keep the previous person's selected conversation when the account changes", async () => {
+  await render();
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+  await waitForText("<b>plain text</b>");
+  fixture.viewerId = "chris";
+  fixture.rooms.mockResolvedValue([]);
+  fixture.contacts.mockResolvedValue([]);
+  client.setQueryData(queryKeys.auth.session, { user: { id: "chris" } });
+  await render();
+  expect(host.textContent).not.toContain("<b>plain text</b>");
+  expect(host.querySelector("textarea")).toBeNull();
+});
+
+it("keeps a message that leaves the newest page after earlier history was loaded", async () => {
+  const message = (id: string, minute: number) => ({
+    id, authorUserId: "bob", authorName: "Bob", body: `message ${id}`, createdAt: `2026-01-01T00:0${minute}:00.000Z`,
+  });
+  fixture.messages.mockImplementation(async (_company: string, _room: string, before?: string) => before
+    ? { messages: [message("1", 1)], nextBefore: null }
+    : { messages: [message("2", 2), message("3", 3)], nextBefore: "cursor" });
+  await render();
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+  await waitForText("message 3");
+  const loadEarlier = [...host.querySelectorAll("button")].find((button) => button.textContent === "Load earlier messages")!;
+  client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
+  await act(async () => loadEarlier.click());
+  await waitForText("message 1");
+
+  // A new message arrives, and the newest page no longer includes message 2.
+  fixture.messages.mockImplementation(async () => ({ messages: [message("3", 3), message("4", 4)], nextBefore: "cursor" }));
+  await act(async () => client.refetchQueries({ queryKey: ["team-chat", "alice", "company", "dm", "messages"] }));
+  await waitForText("message 4");
+  const bodies = [...host.querySelectorAll('[aria-label="Messages"] li p')].map((node) => node.textContent);
+  expect(bodies).toEqual(["message 1", "message 2", "message 3", "message 4"]);
+});
+
+// Plain-HTTP LAN and tailnet installs are not secure contexts, so the browser
+// has no crypto.randomUUID there.
+it("sends a message outside a secure context", async () => {
+  const randomUUID = Object.getOwnPropertyDescriptor(globalThis.crypto, "randomUUID");
+  Object.defineProperty(globalThis.crypto, "randomUUID", { value: undefined, configurable: true });
+  try {
+    fixture.send.mockResolvedValue({ id: "2", authorUserId: "alice", authorName: "Alice", body: "Hello", createdAt: "2026-01-01T00:01:00Z" });
+    await render();
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+    await waitForText("<b>plain text</b>");
+    const textarea = host.querySelector<HTMLTextAreaElement>("textarea#team-chat-message")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Hello");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Send")!.click());
+    await vi.waitFor(() => expect(fixture.send).toHaveBeenCalledWith("company", "dm", "Hello", expect.stringMatching(/^[0-9a-f-]{36}$/)));
+  } finally {
+    if (randomUUID) Object.defineProperty(globalThis.crypto, "randomUUID", randomUUID);
+    else delete (globalThis.crypto as { randomUUID?: unknown }).randomUUID;
+  }
+});
+
+it("restarts from the newest page when more than a page arrived between polls", async () => {
+  const message = (id: string, minute: number) => ({
+    id, authorUserId: "bob", authorName: "Bob", body: `message ${id}`, createdAt: `2026-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`,
+  });
+  fixture.messages.mockImplementation(async (_company: string, _room: string, before?: string) => before
+    ? { messages: [message("1", 1)], nextBefore: null }
+    : { messages: [message("2", 2), message("3", 3)], nextBefore: "cursor" });
+  await render();
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+  await waitForText("message 3");
+  const loadEarlier = () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Load earlier messages");
+  client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
+  await act(async () => loadEarlier()!.click());
+  await waitForText("message 1");
+
+  // Messages 4 to 9 arrived while the tab slept; the newest page is 8 and 9.
+  fixture.messages.mockImplementation(async (_company: string, _room: string, before?: string) => before === "cursor-8"
+    ? { messages: [message("6", 6), message("7", 7)], nextBefore: "cursor-6" }
+    : { messages: [message("8", 8), message("9", 9)], nextBefore: "cursor-8" });
+  await act(async () => client.refetchQueries({ queryKey: ["team-chat", "alice", "company", "dm", "messages"] }));
+  await waitForText("message 9");
+  const bodies = () => [...host.querySelectorAll('[aria-label="Messages"] li p')].map((node) => node.textContent);
+  expect(bodies()).toEqual(["message 8", "message 9"]);
+  client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
+  await act(async () => loadEarlier()!.click());
+  await waitForText("message 6");
+  expect(bodies()).toEqual(["message 6", "message 7", "message 8", "message 9"]);
+});
+
+it("keeps the open conversation and its draft when a room-list refresh fails", async () => {
+  await render();
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+  await waitForText("<b>plain text</b>");
+  const textarea = host.querySelector<HTMLTextAreaElement>("textarea#team-chat-message")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Half-written reply");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  fixture.rooms.mockRejectedValue(new Error("Network hiccup"));
+  await act(async () => client.refetchQueries({ queryKey: ["team-chat", "alice", "company", "rooms"] }));
+  await waitForText("Network hiccup");
+  expect(host.querySelector<HTMLTextAreaElement>("textarea#team-chat-message")?.value).toBe("Half-written reply");
+  expect(host.textContent).toContain("<b>plain text</b>");
+});
+
+it("keeps history and the draft through a failed message poll, and hides them when access ends", async () => {
+  await render();
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+  await waitForText("<b>plain text</b>");
+  const textarea = host.querySelector<HTMLTextAreaElement>("textarea#team-chat-message")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Half-written reply");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const messagesKey = ["team-chat", "alice", "company", "dm", "messages"];
+  fixture.messages.mockRejectedValue(new Error("Network hiccup"));
+  await act(async () => client.refetchQueries({ queryKey: messagesKey }));
+  await waitForText("Network hiccup");
+  expect(host.querySelector<HTMLTextAreaElement>("textarea#team-chat-message")?.value).toBe("Half-written reply");
+  expect(host.querySelector('[aria-label="Messages"]')?.textContent).toContain("<b>plain text</b>");
+
+  fixture.messages.mockRejectedValue(new ApiError("Conversation not found", 404, { error: "Conversation not found" }));
+  await act(async () => client.refetchQueries({ queryKey: messagesKey }));
+  await waitForText("Conversation not found");
+  expect(host.querySelector('[aria-label="Messages"]')).toBeNull();
+  expect(host.querySelector("textarea#team-chat-message")).toBeNull();
+});
+
+it("ignores an earlier-history response that finishes after a history restart", async () => {
+  // Keep the signed-in session cached while the slow request is in flight.
+  client.setQueryDefaults(queryKeys.auth.session, { gcTime: Infinity });
+  client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
+  const message = (id: string, minute: number) => ({
+    id, authorUserId: "bob", authorName: "Bob", body: `message ${id}`, createdAt: `2026-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`,
+  });
+  let finishOlder: (page: { messages: ReturnType<typeof message>[]; nextBefore: string | null }) => void = () => {};
+  fixture.messages.mockImplementation((_company: string, _room: string, before?: string) => before === "cursor"
+    ? new Promise((resolve) => { finishOlder = resolve; })
+    : Promise.resolve({ messages: [message("2", 2), message("3", 3)], nextBefore: "cursor" }));
+  await render();
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+  await waitForText("message 3");
+  client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
+  await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Load earlier messages")!.click());
+  await vi.waitFor(() => expect(fixture.messages).toHaveBeenCalledWith("company", "dm", "cursor"));
+
+  // While that request is in flight, a poll finds a page that does not join the history.
+  fixture.messages.mockImplementation(async (_company: string, _room: string, before?: string) => before
+    ? { messages: [], nextBefore: null }
+    : { messages: [message("8", 8), message("9", 9)], nextBefore: "cursor-8" });
+  await act(async () => client.refetchQueries({ queryKey: ["team-chat", "alice", "company", "dm", "messages"] }));
+  await waitForText("message 9");
+  client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
+  await act(async () => finishOlder({ messages: [message("1", 1)], nextBefore: null }));
+  // Mutation callbacks run on a timer, so let it fire.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  const bodies = [...host.querySelectorAll('[aria-label="Messages"] li p')].map((node) => node.textContent);
+  expect(bodies).toEqual(["message 8", "message 9"]);
+  expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Load earlier messages")).toBe(true);
+});
