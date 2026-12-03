@@ -466,7 +466,7 @@ function createBroker(db: Db) {
         const [run] = row.runId ? await db.select({ status: heartbeatRuns.status }).from(heartbeatRuns).where(and(
           eq(heartbeatRuns.id, row.runId), eq(heartbeatRuns.companyId, b.companyId), eq(heartbeatRuns.agentId, b.agentId),
         )).limit(1) : [];
-        if (run && ["failed", "cancelled", "timed_out"].includes(run.status)) {
+        if (run && ["interrupted", "failed", "cancelled", "timed_out"].includes(run.status)) {
           return { status: "admission_failed", runId: row.runId, admissionStatus: run.status,
             message: "The previous admission ended without an active assignment. Stop waiting for its mailbox event. Inspect the task's run and use normal task recovery after resolving the failure. This request ID retains its original receipt." };
         }
