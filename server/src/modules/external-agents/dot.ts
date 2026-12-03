@@ -169,11 +169,15 @@ function createBroker(db: Db) {
       const authorityUnavailable = active && b.providerKind === "openai_dot"
         && (b.status !== "ready" || active.expiresAt <= new Date() || !await hasRunExecutionAuthority(db, active));
       const routine = b.providerKind === "grok_bot" ? await grokRoutineService(db).state(companyId, agentId, b.id) : null;
+      const [grant] = b.grantId ? await db.select({ scopes: mcpOauthGrants.scopes }).from(mcpOauthGrants).where(eq(mcpOauthGrants.id, b.grantId)) : [];
       return { id: b.id, companyId: b.companyId, agentId: b.agentId, generation: b.generation, status: b.status, providerKind: b.providerKind, dotUrl: b.dotUrl,
         readyAt: b.readyAt, pairingExpiresAt: b.pairingExpiresAt, challengeExpiresAt: b.challengeExpiresAt, connected: !!b.grantId, subscriptionVerified: b.providerKind === "openai_dot" && activeSubscriptions.length > 0,
         // Event subscriptions last at most 24 hours. A ready binding keeps its
         // pairing; the Dot only needs to subscribe again.
         subscriptionExpired: b.providerKind === "openai_dot" && b.status === "ready" && !!b.readyAt && !!b.grantId && activeSubscriptions.length === 0,
+        // A pairing made before renewable access has no refresh token. Once its
+        // subscription expires its Dot cannot sign in to subscribe again.
+        renewable: !grant || grant.scopes.includes("offline_access"),
         wakeVerified: b.providerKind === "grok_bot" ? routine?.verified === true && !await grokRoutineService(db).recoveryNeeded(companyId, agentId) : activeSubscriptions.length > 0 && !!b.readyAt, routine,
         hasPendingChallenge: !!b.challengeHash && !!b.challengeExpiresAt && b.challengeExpiresAt > new Date(),
         assignment: active ? {
@@ -257,6 +261,10 @@ function createBroker(db: Db) {
           : fail("External provider is disabled for new work.");
       }
       if (state.id === bindingId && state.subscriptionExpired) {
+        if (!state.renewable) {
+          throw failUnavailable("dot_pairing_required",
+            "Dot's event subscription expired, and this pairing was made before renewable access, so the Dot cannot subscribe again. Pair the Dot again.");
+        }
         throw failUnavailable("dot_subscription_expired", "Dot's event subscription expired. Ask the Dot to subscribe to paperclip.dot.mailbox_updated again; it does not need a new pairing.");
       }
       if (state.id !== bindingId || state.status !== "ready" || !state.wakeVerified) {
