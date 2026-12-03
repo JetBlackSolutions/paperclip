@@ -130,6 +130,8 @@ describe("Costs budget execution controls", () => {
 
     const unbudgeted = container.querySelector("details")!;
     expect(unbudgeted.open).toBe(false);
+    // Closed, the panel does not render a row per scope.
+    expect(unbudgeted.querySelectorAll("li")).toHaveLength(0);
     expect(unbudgeted.querySelector("summary")?.textContent).toContain("without budget policies");
     await act(async () => unbudgeted.querySelector("summary")!.click());
     expect(unbudgeted.open).toBe(true);

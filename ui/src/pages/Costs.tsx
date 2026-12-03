@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNod
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   BudgetExecutionControlInput,
+  BudgetOverview,
   BudgetPolicySummary,
   CostByAgentModel,
   CostByBiller,
@@ -179,6 +180,42 @@ function FinanceSummaryCard({
           icon={Coins}
         />
       </CardContent>
+    </Card>
+  );
+}
+
+function UnbudgetedExecutionPanel({ scopes, action }: {
+  scopes: NonNullable<BudgetOverview["unbudgetedExecution"]>;
+  action: (scopeType: "agent" | "project", scopeId: string, name: string, action: BudgetExecutionControlInput["action"]) => ReactNode;
+}) {
+  // A closed <details> still mounts its children. The list has a row for every eligible
+  // agent and project and the overview refreshes often, so rows render only while open.
+  const [open, setOpen] = useState(false);
+  return (
+    <Card>
+      <details className="group" onToggle={(event) => setOpen(event.currentTarget.open)}>
+        <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-5 py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+          <ChevronRight aria-hidden="true" className="size-4 shrink-0 group-open:rotate-90" />
+          <span>Agents and projects without budget policies</span>
+          <span className="ml-auto text-muted-foreground">{scopes.length}</span>
+        </summary>
+        {open && (
+          <>
+            <p className="px-5 pb-3 text-sm text-muted-foreground">Pause or resume eligible work without setting a spending limit.</p>
+            <ul className="divide-y divide-border border-t">
+              {scopes.map(({ scopeType, scopeId, name, action: scopeAction }) => (
+                <li key={`${scopeType}:${scopeId}`} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+                  <div className="min-w-0">
+                    <p className="break-words text-sm font-medium">{name}</p>
+                    <p className="text-xs capitalize text-muted-foreground">{scopeType}{scopeAction === "resume" ? " · Manually paused" : ""}</p>
+                  </div>
+                  {action(scopeType, scopeId, name, scopeAction)}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </details>
     </Card>
   );
 }
@@ -1056,27 +1093,7 @@ export function Costs({
               ) : null}
 
               {budgetData?.organizationExecution && !!budgetData.unbudgetedExecution?.length && (
-                <Card>
-                  <details key={companyId} className="group">
-                    <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-5 py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-                      <ChevronRight aria-hidden="true" className="size-4 shrink-0 group-open:rotate-90" />
-                      <span>Agents and projects without budget policies</span>
-                      <span className="ml-auto text-muted-foreground">{budgetData.unbudgetedExecution.length}</span>
-                    </summary>
-                    <p className="px-5 pb-3 text-sm text-muted-foreground">Pause or resume eligible work without setting a spending limit.</p>
-                    <ul className="divide-y divide-border border-t">
-                      {budgetData.unbudgetedExecution.map(({ scopeType, scopeId, name, action }) => (
-                        <li key={`${scopeType}:${scopeId}`} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
-                          <div className="min-w-0">
-                            <p className="break-words text-sm font-medium">{name}</p>
-                            <p className="text-xs capitalize text-muted-foreground">{scopeType}{action === "resume" ? " · Manually paused" : ""}</p>
-                          </div>
-                          {scopedExecutionButton(scopeType, scopeId, name, action)}
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                </Card>
+                <UnbudgetedExecutionPanel key={companyId} scopes={budgetData.unbudgetedExecution} action={scopedExecutionButton} />
               )}
 
               <div className="space-y-5">
