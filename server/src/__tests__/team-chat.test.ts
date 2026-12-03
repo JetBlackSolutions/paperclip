@@ -215,6 +215,32 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     expect(statuses.filter((status) => status >= 500)).toEqual([]);
   }, 60_000);
 
+  // An invite retry locked the room, then the target's membership. Departure
+  // locks the membership, then the room, so the two could deadlock.
+  it("lets an invite retry race the invitee's departure without a deadlock", async () => {
+    people.erin = `erin-${randomUUID()}`;
+    await db.insert(authUsers).values({
+      id: people.erin, name: "erin", email: `${people.erin}@example.test`, createdAt: new Date(), updatedAt: new Date(),
+    });
+    const [membership] = await db.insert(companyMemberships).values({
+      companyId, principalId: people.erin, principalType: "user", membershipRole: "member", status: "active",
+    }).returning();
+    const failures: string[] = [];
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await db.update(companyMemberships).set({ status: "active" }).where(eq(companyMemberships.id, membership!.id));
+      const group = (await request(app).post(url("/rooms")).send({
+        kind: "group", name: `Invite race ${attempt}`, memberUserIds: [people.erin, people.chris],
+      }).expect(201)).body.id as string;
+      const [invited, departed] = await Promise.allSettled([
+        request(app).post(url(`/rooms/${group}/members`)).send({ userId: people.erin }),
+        accessService(db).archiveMember(companyId, membership!.id),
+      ]);
+      if (invited.status === "rejected" || invited.value.status >= 500) failures.push(`invite: ${invited.status === "fulfilled" ? invited.value.text : invited.reason}`);
+      if (departed.status === "rejected") failures.push(`departure: ${departed.reason}`);
+    }
+    expect(failures).toEqual([]);
+  }, 60_000);
+
   // Otherwise a removed person stays in a room unseen, and reactivation
   // returns everything posted while they were gone.
   it("takes a person who leaves the company out of its groups and channels, but keeps their DMs", async () => {

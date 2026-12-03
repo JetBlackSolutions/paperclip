@@ -225,11 +225,13 @@ export function teamChatService(db: Db) {
     addMember(companyId: string, roomId: string, userId: string, targetUserId: string) {
       return withAudit(async (tx, publications) => {
         const membership = await activeUser(tx, companyId, userId, true);
-        const room = await requireRoom(tx, companyId, roomId, userId);
-        if (!canManageRoom(room, userId, membership.role)) throw forbidden("Only the room creator or a company admin can add members");
+        // Lock the target's membership before the room. Company departure locks
+        // the membership and then the room, so the reverse order deadlocks.
         const [target] = await tx.select({ id: authUsers.id }).from(authUsers)
           .innerJoin(companyMemberships, eq(companyMemberships.principalId, authUsers.id))
           .where(and(activeMembership(companyId), eq(authUsers.id, targetUserId))).for("share");
+        const room = await requireRoom(tx, companyId, roomId, userId);
+        if (!canManageRoom(room, userId, membership.role)) throw forbidden("Only the room creator or a company admin can add members");
         if (!target) throw notFound("Company member not found");
         const added = await tx.insert(teamChatMembers).values({ companyId, roomId, userId: targetUserId })
           .onConflictDoNothing().returning({ userId: teamChatMembers.userId });
