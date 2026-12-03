@@ -35,29 +35,29 @@ export function teamChatRoutes(db: Db, service = teamChatService(db)) {
     return { companyId, userId };
   }
 
-  router.get(roomPrefix + "/contacts", async (req, res) => {
+  router.get("/companies/:companyId/team-chat/contacts", async (req, res) => {
     const { companyId, userId } = context(req);
     res.json(await service.contacts(companyId, userId));
   });
 
-  router.get(roomPrefix + "/rooms", async (req, res) => {
+  router.get("/companies/:companyId/team-chat/rooms", async (req, res) => {
     const { companyId, userId } = context(req);
     res.json(await service.rooms(companyId, userId));
   });
 
-  router.post(roomPrefix + "/dms", validate(createTeamDmSchema), async (req, res) => {
+  router.post("/companies/:companyId/team-chat/dms", validate(createTeamDmSchema), async (req, res) => {
     const { companyId, userId } = context(req);
     res.json(await service.openDm(companyId, userId, req.body.recipientUserId));
   });
 
-  router.get(roomPrefix + "/rooms/:roomId/messages", async (req, res) => {
+  router.get("/companies/:companyId/team-chat/rooms/:roomId/messages", async (req, res) => {
     const { companyId, userId } = context(req);
     const query = teamChatPageSchema.safeParse(req.query);
     if (!query.success) throw badRequest("Invalid message cursor");
     res.json(await service.messages(companyId, resourceId(req.params.roomId), userId, query.data.before));
   });
 
-  router.post(roomPrefix + "/rooms/:roomId/messages", validate(sendTeamChatMessageSchema), async (req, res) => {
+  router.post("/companies/:companyId/team-chat/rooms/:roomId/messages", validate(sendTeamChatMessageSchema), async (req, res) => {
     const { companyId, userId } = context(req);
     res.json(await service.send(companyId, resourceId(req.params.roomId), userId, req.body.body, req.body.clientId));
   });
