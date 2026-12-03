@@ -16,11 +16,15 @@ const fixture = vi.hoisted(() => ({
   openDm: vi.fn(),
   messages: vi.fn(),
   send: vi.fn(),
+  access: vi.fn(),
+  discover: vi.fn(),
+  join: vi.fn(),
 }));
 vi.mock("../context/CompanyContext", () => ({ useCompany: () => ({ selectedCompanyId: "company" }) }));
 vi.mock("../context/BreadcrumbContext", () => ({ useBreadcrumbs: () => ({ setBreadcrumbs: fixture.breadcrumbs }) }));
 vi.mock("../hooks/useResolvedViewerId", () => ({ useResolvedViewerId: () => ({ loaded: true, userId: fixture.viewerId }) }));
 vi.mock("../api/team-chat", () => ({ teamChatApi: fixture }));
+vi.mock("../api/access", () => ({ accessApi: { getCurrentBoardAccess: fixture.access } }));
 
 let host: HTMLDivElement;
 let root: Root;
@@ -29,6 +33,7 @@ beforeEach(() => {
   fixture.viewerId = "alice";
   vi.clearAllMocks();
   fixture.contacts.mockResolvedValue([{ userId: "bob", name: "Bob" }]);
+  fixture.access.mockResolvedValue({ memberships: [{ companyId: "company", status: "active", membershipRole: "operator" }] });
   fixture.rooms.mockResolvedValue([{ id: "dm", name: "Bob", kind: "dm", updatedAt: "2026-01-01T00:00:00Z" }]);
   fixture.messages.mockResolvedValue({ messages: [
     { id: "1", authorUserId: "bob", authorName: "Bob", body: "<b>plain text</b>", createdAt: "2026-01-01T00:00:00Z" },
@@ -37,6 +42,7 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  client.setQueryDefaults(queryKeys.auth.session, { gcTime: Infinity });
   client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
   HTMLElement.prototype.scrollIntoView = vi.fn();
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -258,4 +264,40 @@ it("ignores an earlier-history response that finishes after a history restart", 
   const bodies = [...host.querySelectorAll('[aria-label="Messages"] li p')].map((node) => node.textContent);
   expect(bodies).toEqual(["message 8", "message 9"]);
   expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Load earlier messages")).toBe(true);
+});
+
+it("joins a discoverable company channel from the browser and opens it", async () => {
+  const channel = { id: "general", name: "general", kind: "channel", visibility: "company", updatedAt: "2026-01-01T00:00:00Z" };
+  fixture.discover.mockResolvedValue([channel]);
+  fixture.join.mockImplementation(async () => {
+    fixture.rooms.mockResolvedValue([channel]);
+    fixture.discover.mockResolvedValue([]);
+    return { id: channel.id };
+  });
+  await render();
+  await waitForText("Browse company channels");
+  const summary = [...host.querySelectorAll("summary")].find((element) => element.textContent === "Browse company channels")!;
+  await act(async () => summary.click());
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(host.querySelector('button[aria-label="Join #general"]')).not.toBeNull();
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Join #general"]')!.click());
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(fixture.join).toHaveBeenCalledWith("company", "general");
+    expect(fixture.messages).toHaveBeenCalledWith("company", "general");
+  });
+});
+
+it("offers a viewer no Team Chat actions the server would refuse", async () => {
+  fixture.access.mockResolvedValue({ memberships: [{ companyId: "company", status: "active", membershipRole: "viewer" }] });
+  await render();
+  await waitForText("You have view-only access");
+  expect(host.querySelector("#team-chat-recipient")).toBeNull();
+  expect(host.textContent).not.toContain("Create a group or channel");
+  expect(host.textContent).not.toContain("Browse company channels");
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+  await waitForText("<b>plain text</b>");
+  expect(host.querySelector("textarea#team-chat-message")).toBeNull();
 });

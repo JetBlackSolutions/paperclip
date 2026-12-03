@@ -4,9 +4,9 @@ import { companies } from "./companies.js";
 export const teamChatRooms = pgTable("team_chat_rooms", {
   id: uuid("id").primaryKey().defaultRandom(),
   companyId: uuid("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
-  kind: text("kind").$type<"dm">().notNull(),
+  kind: text("kind").$type<"dm" | "group" | "channel">().notNull(),
   dmKey: text("dm_key"),
-  // Nullable for DMs; reserved for the named and multi-person room layer.
+  // DMs do not have a channel key, room name, visibility setting, or manager.
   channelKey: text("channel_key"),
   name: text("name"),
   visibility: text("visibility").$type<"company" | "private">(),

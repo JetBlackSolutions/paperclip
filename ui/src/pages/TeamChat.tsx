@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { TeamChatRoom, TeamChatMessage } from "@paperclipai/shared";
+import { TeamChatRoomControls, TeamChatRoomPeople } from "./TeamChatRooms";
+import type { TeamChatContact, TeamChatRoom, TeamChatMessage } from "@paperclipai/shared";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { accessApi } from "../api/access";
 import { ApiError } from "../api/api-error";
 import { teamChatApi } from "../api/team-chat";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
@@ -11,6 +13,7 @@ import { formatDateTime } from "../lib/utils";
 import { useResolvedViewerId } from "../hooks/useResolvedViewerId";
 import { useAccountBoundMutation } from "../hooks/useAccountBoundMutation";
 import { createUuid } from "../lib/uuid";
+import { queryKeys } from "../lib/queryKeys";
 
 const roomsKey = (viewerId: string, companyId: string) => ["team-chat", viewerId, companyId, "rooms"] as const;
 const messagesKey = (viewerId: string, companyId: string, roomId: string) => ["team-chat", viewerId, companyId, roomId, "messages"] as const;
@@ -19,7 +22,7 @@ function ErrorText({ error }: { error: Error | null }) {
   return error ? <p role="alert" className="text-sm text-destructive">{error.message}</p> : null;
 }
 
-function Conversation({ viewerId, companyId, room }: { viewerId: string; companyId: string; room: TeamChatRoom }) {
+function Conversation({ viewerId, companyId, room, contacts, canSend, onLeft }: { viewerId: string; companyId: string; room: TeamChatRoom; contacts: TeamChatContact[]; canSend: boolean; onLeft: () => Promise<void> }) {
   const queryClient = useQueryClient();
   const key = messagesKey(viewerId, companyId, room.id);
   const latest = useQuery({ queryKey: key, queryFn: () => teamChatApi.messages(companyId, room.id), refetchInterval: 5000, retry: false });
@@ -97,6 +100,7 @@ function Conversation({ viewerId, companyId, room }: { viewerId: string; company
   return <section aria-label={room.name} className="flex min-h-0 min-w-0 flex-col gap-3 p-4">
     <h2 className="truncate text-lg font-semibold">{room.name}</h2>
     <ErrorText error={latest.error} />
+    {(loaded || !latest.isError) && room.kind !== "dm" && <TeamChatRoomPeople scope={{ viewerId, companyId }} room={room} contacts={contacts} onLeft={onLeft} />}
     {(loaded || !latest.isError) && <div ref={scrollArea} onScroll={() => {
       const area = scrollArea.current;
       if (area) shouldFollow.current = area.scrollHeight - area.scrollTop - area.clientHeight < 64;
@@ -116,7 +120,7 @@ function Conversation({ viewerId, companyId, room }: { viewerId: string; company
       </ol>
       <div ref={end} />
     </div>}
-    {loaded && <form className="space-y-2" onSubmit={submit}>
+    {canSend && loaded && <form className="space-y-2" onSubmit={submit}>
       <label htmlFor="team-chat-message" className="text-sm font-medium">Message</label>
       <Textarea id="team-chat-message" value={body} maxLength={10000} onChange={(event) => setBody(event.target.value)} disabled={send.isPending} />
       <ErrorText error={send.error} />
@@ -139,6 +143,9 @@ function CompanyTeamChat({ viewerId, companyId }: { viewerId: string; companyId:
       setRecipient("");
     },
   });
+  const access = useQuery({ queryKey: queryKeys.access.currentBoardAccess, queryFn: () => accessApi.getCurrentBoardAccess() });
+  // The server refuses every Team Chat write from a viewer, so offer them none.
+  const viewOnly = access.data?.memberships?.find((membership) => membership.companyId === companyId && membership.status === "active")?.membershipRole === "viewer";
   const selected = rooms.data?.find((room) => room.id === roomId);
   return <div className="grid min-w-0 grid-cols-1 divide-y divide-border md:grid-cols-(--gtc-team-chat) md:divide-x md:divide-y-0">
     <aside aria-label="Team Chat conversations" className="min-w-0 space-y-4 p-4">
@@ -147,7 +154,8 @@ function CompanyTeamChat({ viewerId, companyId }: { viewerId: string; companyId:
         <p className="text-sm text-muted-foreground">Talk with people, without starting an agent run.</p>
       </header>
       <ErrorText error={rooms.error ?? contacts.error} />
-      {!rooms.isError && !contacts.isError && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); if (recipient && !openDm.isPending) openDm.mutate(undefined); }}>
+      {viewOnly && <p className="text-sm text-muted-foreground">You have view-only access. You can read conversations you are in, but not send messages or start conversations.</p>}
+      {!viewOnly && !rooms.isError && !contacts.isError && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); if (recipient && !openDm.isPending) openDm.mutate(undefined); }}>
         <label htmlFor="team-chat-recipient" className="block text-sm font-medium">New direct message</label>
         <select id="team-chat-recipient" value={recipient} onChange={(event) => setRecipient(event.target.value)} className="w-full rounded-md border border-input bg-background p-2 text-sm" disabled={openDm.isPending}>
           <option value="">Choose a person</option>
@@ -156,17 +164,31 @@ function CompanyTeamChat({ viewerId, companyId }: { viewerId: string; companyId:
         <Button type="submit" variant="outline" size="sm" disabled={!recipient || openDm.isPending}>Open DM</Button>
         <ErrorText error={openDm.error} />
       </form>}
+      {!viewOnly && !rooms.isError && !contacts.isError && <TeamChatRoomControls scope={{ viewerId, companyId }} contacts={contacts.data ?? []} onOpened={async (id) => {
+        await client.invalidateQueries({ queryKey: roomsKey(viewerId, companyId) });
+        setRoomId(id);
+      }} />}
       {(rooms.data || !rooms.isError) && <nav aria-label="Direct messages" className="space-y-1">
         <h2 className="text-sm font-medium text-muted-foreground">Direct messages</h2>
         {rooms.isPending && <p className="text-sm text-muted-foreground">Loading conversations…</p>}
-        {rooms.data?.map((room) => <Button key={room.id} type="button" variant={room.id === roomId ? "secondary" : "ghost"} className="w-full justify-start" aria-pressed={room.id === roomId} onClick={() => setRoomId(room.id)}>
+        {rooms.data?.filter((room) => room.kind === "dm").map((room) => <Button key={room.id} type="button" variant={room.id === roomId ? "secondary" : "ghost"} className="w-full justify-start" aria-pressed={room.id === roomId} onClick={() => setRoomId(room.id)}>
           <span className="truncate">{room.name}</span>
         </Button>)}
       </nav>}
+      {(rooms.data || !rooms.isError) && (["channel", "group"] as const).map((kind) => <nav key={kind} aria-label={kind === "channel" ? "Channels" : "Groups"} className="space-y-1">
+        <h2 className="text-sm font-medium text-muted-foreground">{kind === "channel" ? "Channels" : "Groups"}</h2>
+        {rooms.data?.filter((room) => room.kind === kind).map((room) => <Button key={room.id} type="button" variant={room.id === roomId ? "secondary" : "ghost"} className="w-full justify-start" aria-pressed={room.id === roomId} onClick={() => setRoomId(room.id)}>
+          <span className="truncate">{kind === "channel" ? "#" : ""}{room.name}</span>
+        </Button>)}
+      </nav>)}
     </aside>
     {/* A failed background refresh keeps the cached rooms, so the open
         conversation, its draft and loaded history stay mounted. */}
-    {selected ? <Conversation key={selected.id} viewerId={viewerId} companyId={companyId} room={selected} />
+    {selected ? <Conversation key={selected.id} viewerId={viewerId} companyId={companyId} room={selected} contacts={contacts.data ?? []} canSend={!viewOnly} onLeft={async () => {
+      setRoomId(undefined);
+      client.removeQueries({ queryKey: messagesKey(viewerId, companyId, selected.id) });
+      await client.invalidateQueries({ queryKey: roomsKey(viewerId, companyId) });
+    }} />
       : <p className="p-4 text-sm text-muted-foreground">Choose a conversation or start a direct message.</p>}
   </div>;
 }

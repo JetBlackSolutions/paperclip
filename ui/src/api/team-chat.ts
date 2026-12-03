@@ -1,8 +1,9 @@
-import type { TeamChatContact, TeamChatPage, TeamChatRoom } from "@paperclipai/shared";
+import type { CreateTeamChatRoom, TeamChatContact, TeamChatPage, TeamChatRoom, TeamChatRoomMembers } from "@paperclipai/shared";
 import { api } from "./client";
 
 const base = (companyId: string) => `/companies/${encodeURIComponent(companyId)}/team-chat`;
-const messages = (companyId: string, roomId: string) => `${base(companyId)}/rooms/${encodeURIComponent(roomId)}/messages`;
+const room = (companyId: string, roomId: string) => `${base(companyId)}/rooms/${encodeURIComponent(roomId)}`;
+const messages = (companyId: string, roomId: string) => room(companyId, roomId) + "/messages";
 
 export const teamChatApi = {
   contacts: (companyId: string) => api.get<TeamChatContact[]>(`${base(companyId)}/contacts`),
@@ -12,4 +13,11 @@ export const teamChatApi = {
     messages(companyId, roomId) + (before ? `?before=${encodeURIComponent(before)}` : ""),
   ),
   send: (companyId: string, roomId: string, body: string, clientId: string) => api.post<{ id: string }>(messages(companyId, roomId), { body, clientId }),
+
+  createRoom: (companyId: string, input: CreateTeamChatRoom) => api.post<{ id: string }>(base(companyId) + "/rooms", input),
+  discover: (companyId: string) => api.get<TeamChatRoom[]>(base(companyId) + "/channels"),
+  join: (companyId: string, roomId: string) => api.post<{ id: string }>(room(companyId, roomId) + "/join", {}),
+  members: (companyId: string, roomId: string) => api.get<TeamChatRoomMembers>(room(companyId, roomId) + "/members"),
+  addMember: (companyId: string, roomId: string, userId: string) => api.post<{ id: string }>(room(companyId, roomId) + "/members", { userId }),
+  removeMember: (companyId: string, roomId: string, userId: string) => api.delete<{ id: string }>(room(companyId, roomId) + "/members/" + encodeURIComponent(userId)),
 };

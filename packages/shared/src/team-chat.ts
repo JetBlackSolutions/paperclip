@@ -15,7 +15,8 @@ export interface TeamChatContact {
 
 export interface TeamChatRoom {
   id: string;
-  kind: "dm";
+  kind: "dm" | "group" | "channel";
+  visibility?: "private" | "company";
   name: string;
   updatedAt: string;
 }
@@ -31,4 +32,26 @@ export interface TeamChatMessage {
 export interface TeamChatPage {
   messages: TeamChatMessage[];
   nextBefore: string | null;
+}
+
+export const createTeamChatRoomSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("group"),
+    name: z.string().trim().min(1).max(80),
+    memberUserIds: z.array(teamChatUserIdSchema).min(2).max(50),
+  }).strict(),
+  z.object({
+    kind: z.literal("channel"),
+    name: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+    visibility: z.enum(["private", "company"]),
+    memberUserIds: z.array(teamChatUserIdSchema).max(50).default([]),
+  }).strict(),
+]);
+export const teamChatRoomMemberSchema = z.object({ userId: teamChatUserIdSchema }).strict();
+export type CreateTeamChatRoom = z.input<typeof createTeamChatRoomSchema>;
+export type NewTeamChatRoom = z.output<typeof createTeamChatRoomSchema>;
+export interface TeamChatRoomMembers {
+  canManage: boolean;
+  canLeave: boolean;
+  members: TeamChatContact[];
 }

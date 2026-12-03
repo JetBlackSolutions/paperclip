@@ -24,3 +24,30 @@ participant retains existing messages. The company activity log records the
 author, mutation and record ID, not the contact list, title or conversation
 text. The UI checks for updates while open; this version has no push
 notifications, attachments, search, export, or Slack cutover behavior.
+
+## Groups and channels
+
+- `POST /rooms`: create an invite-only group with `kind: "group"`, a name,
+  and at least two other active `memberUserIds`; or a named channel with
+  `kind: "channel"`, a unique slug, `visibility: "private" | "company"`,
+  and optional `memberUserIds`.
+- `GET /channels`: browse discoverable company channels that the caller has
+  not joined. Private channels and group chats are not listed.
+- `POST /rooms/:roomId/join`: join a discoverable channel. Joining or being
+  invited grants access to that room's prior messages.
+- `GET /rooms/:roomId/members`, `POST /rooms/:roomId/members` with `userId`,
+  and `DELETE /rooms/:roomId/members/:userId`: inspect active participants,
+  add or remove one as the room creator or as a company owner or admin in the
+  room, or leave. Anyone can leave, including a viewer and the creator.
+  Removals do not erase historical messages. A company channel can be rejoined.
+  When the last person leaves, the room and its messages are deleted and its
+  channel name can be used again. A person who is removed from or suspended in
+  the company leaves all its groups and channels at that moment, and
+  reactivation does not restore them. Their DMs keep both participants. Creating a channel with a name that a
+  private channel uses returns 409, so a name collision reveals that the name
+  is taken. Ownership transfer, archiving and permanent channel membership
+  bans are not included. Do not use company-wide visibility for restricted material.
+
+This is a first step, not a Slack-retirement plan. Pilot regular company use
+first. Review unread indicators and notifications, search, retention/export,
+attachments and migration separately before retiring any existing workspace.

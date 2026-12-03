@@ -8,6 +8,7 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
 import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database.js";
 import { teamChatRoutes } from "../routes/team-chat.js";
 import { HttpError } from "../errors.js";
+import { accessService } from "../services/access.js";
 
 const external = resolveExternalTestDatabaseUrl("PAPERCLIP_TEAM_CHAT_TEST_DATABASE_URL");
 const support = external ? { supported: true } : await getEmbeddedPostgresTestSupport();
@@ -122,5 +123,168 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     // A viewer can read a DM that someone opened with them, but cannot post in it.
     await request(app).get(url(`/rooms/${withViewer}/messages`)).set(as("viewer")).expect(200);
     await request(app).post(url(`/rooms/${withViewer}/messages`)).set(as("viewer")).send({ body: "No", clientId: randomUUID() }).expect(403);
+  });
+
+  it("creates private groups and private channels without putting them in the company directory", async () => {
+    const group = await request(app).post(url("/rooms")).send({
+      kind: "group", name: "Delivery huddle", memberUserIds: [people.chris, people.viewer],
+    }).expect(201);
+    const id = group.body.id as string;
+    const members = await request(app).get(url("/rooms/" + id + "/members")).set(as("chris")).expect(200);
+    expect(members.body.members.map((member: { name: string }) => member.name)).toEqual(["alice", "chris", "viewer"]);
+    expect(members.body.canManage).toBe(false);
+    await request(app).post(url("/rooms/" + id + "/messages")).set(as("chris"))
+      .send({ body: "Group reply", clientId: randomUUID() }).expect(200);
+    await request(app).post(url("/rooms/" + id + "/join")).set(as("chris")).expect(404);
+
+    const privateChannel = await request(app).post(url("/rooms")).send({
+      kind: "channel", name: "Private-Room", visibility: "private",
+    }).expect(201);
+    const privateId = privateChannel.body.id as string;
+    const directory = await request(app).get(url("/channels")).set(as("chris")).expect(200);
+    expect(directory.body).toEqual([]);
+    await request(app).get(url("/rooms/" + privateId + "/messages")).set(as("chris")).expect(404);
+    await request(app).post(url("/rooms/" + privateId + "/members")).send({ userId: people.guest }).expect(404);
+    await request(app).post(url("/rooms/" + privateId + "/members")).send({ userId: people.chris }).expect(200);
+    await request(app).get(url("/rooms/" + privateId + "/messages")).set(as("chris")).expect(200);
+    await request(app).delete(url("/rooms/" + privateId + "/members/" + people.chris)).expect(200);
+    await request(app).get(url("/rooms/" + privateId + "/messages")).set(as("chris")).expect(404);
+  });
+
+  it("lists company channels, requires joining to view history, and removes access on leave", async () => {
+    const channel = await request(app).post(url("/rooms")).send({
+      kind: "channel", name: "General", visibility: "company",
+    }).expect(201);
+    const id = channel.body.id as string;
+    await request(app).post(url("/rooms")).send({ kind: "channel", name: "general", visibility: "private" }).expect(409);
+    const directory = await request(app).get(url("/channels")).set(as("chris")).expect(200);
+    expect(directory.body).toEqual([expect.objectContaining({ id, name: "general", visibility: "company" })]);
+    await request(app).get(url("/rooms/" + id + "/messages")).set(as("chris")).expect(404);
+    await request(app).post(url("/rooms/" + id + "/join")).set(as("viewer")).expect(403);
+    await request(app).post(url("/rooms/" + id + "/join")).set(as("chris")).expect(200);
+    await request(app).get(url("/rooms/" + id + "/messages")).set(as("chris")).expect(200);
+    await request(app).delete(url("/rooms/" + id + "/members/" + people.chris)).set(as("chris")).expect(200);
+    await request(app).get(url("/rooms/" + id + "/messages")).set(as("chris")).expect(404);
+  });
+
+  it("lets anyone leave, lets a company admin manage, and frees a channel name when the room empties", async () => {
+    const group = await request(app).post(url("/rooms")).send({
+      kind: "group", name: "Leaving test", memberUserIds: [people.chris, people.viewer],
+    }).expect(201);
+    const id = group.body.id as string;
+    const members = (actor: string) => request(app).get(url(`/rooms/${id}/members`)).set(as(actor)).expect(200);
+    expect((await members("viewer")).body).toMatchObject({ canManage: false, canLeave: true });
+    await request(app).post(url(`/rooms/${id}/members`)).set(as("chris")).send({ userId: people.bob }).expect(403);
+    await request(app).delete(url(`/rooms/${id}/members/${people.alice}`)).set(as("chris")).expect(403);
+    await request(app).delete(url(`/rooms/${id}/members/${people.viewer}`)).set(as("viewer")).expect(200);
+    await request(app).get(url(`/rooms/${id}/messages`)).set(as("viewer")).expect(404);
+    // The creator leaves. A company admin who is still in the room takes over.
+    await request(app).delete(url(`/rooms/${id}/members/${people.alice}`)).set(as("alice")).expect(200);
+    const chrisRole = and(eq(companyMemberships.companyId, companyId), eq(companyMemberships.principalId, people.chris!));
+    await db.update(companyMemberships).set({ membershipRole: "admin" }).where(chrisRole);
+    try {
+      expect((await members("chris")).body.canManage).toBe(true);
+      await request(app).post(url(`/rooms/${id}/members`)).set(as("chris")).send({ userId: people.viewer }).expect(200);
+      await request(app).delete(url(`/rooms/${id}/members/${people.viewer}`)).set(as("chris")).expect(200);
+    } finally {
+      await db.update(companyMemberships).set({ membershipRole: "member" }).where(chrisRole);
+    }
+
+    const channel = await request(app).post(url("/rooms")).send({ kind: "channel", name: "short-lived", visibility: "private" }).expect(201);
+    await request(app).post(url("/rooms")).send({ kind: "channel", name: "short-lived", visibility: "company" }).expect(409);
+    await request(app).delete(url(`/rooms/${channel.body.id}/members/${people.alice}`)).set(as("alice")).expect(200);
+    await request(app).get(url(`/rooms/${channel.body.id}/messages`)).set(as("alice")).expect(404);
+    await request(app).post(url("/rooms")).send({ kind: "channel", name: "short-lived", visibility: "company" }).expect(201);
+  });
+
+  // A send locks the participant row, then the room. A removal locked the room
+  // first, so the two could deadlock and fail with a 500.
+  it("lets a participant send while being removed without a server error", async () => {
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const group = (await request(app).post(url("/rooms")).send({
+        kind: "group", name: `Race ${attempt}`, memberUserIds: [people.chris, people.viewer],
+      }).expect(201)).body.id as string;
+      const sends = Array.from({ length: 4 }, () => request(app).post(url(`/rooms/${group}/messages`)).set(as("chris"))
+        .send({ body: "Racing", clientId: randomUUID() }));
+      const [removed, ...sent] = await Promise.all([
+        request(app).delete(url(`/rooms/${group}/members/${people.chris}`)).set(as("chris")), ...sends,
+      ]);
+      statuses.push(removed.status, ...sent.map((response) => response.status));
+    }
+    expect(statuses.filter((status) => status >= 500)).toEqual([]);
+  }, 60_000);
+
+  it("takes a member set back to pending out of its groups", async () => {
+    people.fran = `fran-${randomUUID()}`;
+    await db.insert(authUsers).values({
+      id: people.fran, name: "fran", email: `${people.fran}@example.test`, createdAt: new Date(), updatedAt: new Date(),
+    });
+    const [membership] = await db.insert(companyMemberships).values({
+      companyId, principalId: people.fran, principalType: "user", membershipRole: "member", status: "active",
+    }).returning();
+    const group = (await request(app).post(url("/rooms")).send({
+      kind: "group", name: "Pending check", memberUserIds: [people.fran, people.chris],
+    }).expect(201)).body.id as string;
+
+    await accessService(db).updateMember(companyId, membership!.id, { status: "pending" });
+    await accessService(db).updateMember(companyId, membership!.id, { status: "active" });
+
+    await request(app).get(url(`/rooms/${group}/messages`)).set(as("fran")).expect(404);
+  });
+
+  // An invite retry locked the room, then the target's membership. Departure
+  // locks the membership, then the room, so the two could deadlock.
+  it("lets an invite retry race the invitee's departure without a deadlock", async () => {
+    people.erin = `erin-${randomUUID()}`;
+    await db.insert(authUsers).values({
+      id: people.erin, name: "erin", email: `${people.erin}@example.test`, createdAt: new Date(), updatedAt: new Date(),
+    });
+    const [membership] = await db.insert(companyMemberships).values({
+      companyId, principalId: people.erin, principalType: "user", membershipRole: "member", status: "active",
+    }).returning();
+    const failures: string[] = [];
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await db.update(companyMemberships).set({ status: "active" }).where(eq(companyMemberships.id, membership!.id));
+      const group = (await request(app).post(url("/rooms")).send({
+        kind: "group", name: `Invite race ${attempt}`, memberUserIds: [people.erin, people.chris],
+      }).expect(201)).body.id as string;
+      const [invited, departed] = await Promise.allSettled([
+        request(app).post(url(`/rooms/${group}/members`)).send({ userId: people.erin }),
+        accessService(db).archiveMember(companyId, membership!.id),
+      ]);
+      if (invited.status === "rejected" || invited.value.status >= 500) failures.push(`invite: ${invited.status === "fulfilled" ? invited.value.text : invited.reason}`);
+      if (departed.status === "rejected") failures.push(`departure: ${departed.reason}`);
+    }
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  // Otherwise a removed person stays in a room unseen, and reactivation
+  // returns everything posted while they were gone.
+  it("takes a person who leaves the company out of its groups and channels, but keeps their DMs", async () => {
+    people.dana = `dana-${randomUUID()}`;
+    await db.insert(authUsers).values({
+      id: people.dana, name: "dana", email: `${people.dana}@example.test`, createdAt: new Date(), updatedAt: new Date(),
+    });
+    const [membership] = await db.insert(companyMemberships).values({
+      companyId, principalId: people.dana, principalType: "user", membershipRole: "member", status: "active",
+    }).returning();
+    const group = (await request(app).post(url("/rooms")).send({
+      kind: "group", name: "Payroll", memberUserIds: [people.dana, people.chris],
+    }).expect(201)).body.id as string;
+    const solo = await request(app).post(url("/rooms")).set(as("dana"))
+      .send({ kind: "channel", name: "dana-only", visibility: "private" }).expect(201);
+    const dm = (await request(app).post(url("/dms")).set(as("dana")).send({ recipientUserId: people.alice }).expect(200)).body.id as string;
+
+    await accessService(db).archiveMember(companyId, membership!.id);
+    await db.update(companyMemberships).set({ status: "active" }).where(eq(companyMemberships.id, membership!.id));
+
+    await request(app).get(url(`/rooms/${group}/messages`)).set(as("dana")).expect(404);
+    const members = await request(app).get(url(`/rooms/${group}/members`)).expect(200);
+    expect(members.body.members.map((member: { name: string }) => member.name)).toEqual(["alice", "chris"]);
+    await request(app).get(url(`/rooms/${dm}/messages`)).set(as("dana")).expect(200);
+    // The channel only she was in is deleted, so its name is free again.
+    await request(app).get(url(`/rooms/${solo.body.id}/messages`)).set(as("dana")).expect(404);
+    await request(app).post(url("/rooms")).send({ kind: "channel", name: "dana-only", visibility: "private" }).expect(201);
   });
 });
