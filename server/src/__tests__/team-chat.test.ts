@@ -59,7 +59,7 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     app.use(error);
   }, 90_000);
 
-  afterAll(async () => { await temp?.stop(); });
+  afterAll(async () => { await temp?.cleanup(); });
 
   it("only lists active, signed-in people in the current company and denies automation identities", async () => {
     const result = await request(app).get(url("/contacts")).set(as("alice")).expect(200);
@@ -104,5 +104,20 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
       eq(companyMemberships.companyId, companyId), eq(companyMemberships.principalId, people.bob!),
     ));
     await request(app).get(messagePath).set(as("bob")).expect(403);
+  });
+
+  it("rejects a self DM, a person from another company, a changed retry, and a cursor from another room", async () => {
+    await request(app).post(url("/dms")).set(as("alice")).send({ recipientUserId: people.alice }).expect(400);
+    await request(app).post(url("/dms")).set(as("alice")).send({ recipientUserId: people.guest }).expect(404);
+    const withChris = (await request(app).post(url("/dms")).set(as("alice")).send({ recipientUserId: people.chris }).expect(200)).body.id as string;
+    const withViewer = (await request(app).post(url("/dms")).set(as("alice")).send({ recipientUserId: people.viewer }).expect(200)).body.id as string;
+    const clientId = randomUUID();
+    await request(app).post(url(`/rooms/${withChris}/messages`)).send({ body: "First wording", clientId }).expect(200);
+    await request(app).post(url(`/rooms/${withChris}/messages`)).send({ body: "Second wording", clientId }).expect(409);
+    const other = await request(app).post(url(`/rooms/${withViewer}/messages`)).send({ body: "Elsewhere", clientId: randomUUID() }).expect(200);
+    await request(app).get(url(`/rooms/${withChris}/messages`)).query({ before: other.body.id }).expect(404);
+    // A viewer can read a DM that someone opened with them, but cannot post in it.
+    await request(app).get(url(`/rooms/${withViewer}/messages`)).set(as("viewer")).expect(200);
+    await request(app).post(url(`/rooms/${withViewer}/messages`)).set(as("viewer")).send({ body: "No", clientId: randomUUID() }).expect(403);
   });
 });

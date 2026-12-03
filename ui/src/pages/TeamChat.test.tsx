@@ -86,3 +86,30 @@ it("does not keep the previous person's selected conversation when the account c
   expect(host.textContent).not.toContain("<b>plain text</b>");
   expect(host.querySelector("textarea")).toBeNull();
 });
+
+it("keeps a message that leaves the newest page after earlier history was loaded", async () => {
+  const message = (id: string, minute: number) => ({
+    id, authorUserId: "bob", authorName: "Bob", body: `message ${id}`, createdAt: `2026-01-01T00:0${minute}:00.000Z`,
+  });
+  fixture.messages.mockImplementation(async (_company: string, _room: string, before?: string) => before
+    ? { messages: [message("1", 1)], nextBefore: null }
+    : { messages: [message("2", 2), message("3", 3)], nextBefore: "cursor" });
+  await render();
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+  await waitForText("message 3");
+  const loadEarlier = [...host.querySelectorAll("button")].find((button) => button.textContent === "Load earlier messages")!;
+  client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
+  await act(async () => loadEarlier.click());
+  await waitForText("message 1");
+
+  // A new message arrives, and the newest page no longer includes message 2.
+  fixture.messages.mockImplementation(async () => ({ messages: [message("3", 3), message("4", 4)], nextBefore: "cursor" }));
+  await act(async () => client.refetchQueries({ queryKey: ["team-chat", "alice", "company", "dm", "messages"] }));
+  await waitForText("message 4");
+  const bodies = [...host.querySelectorAll('[aria-label="Messages"] li p')].map((node) => node.textContent);
+  expect(bodies).toEqual(["message 1", "message 2", "message 3", "message 4"]);
+});

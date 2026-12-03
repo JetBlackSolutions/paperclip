@@ -47,7 +47,16 @@ function Conversation({ viewerId, companyId, room }: { viewerId: string; company
       setCursor(page.nextBefore);
     },
   });
-  const messages = [...new Map([...older, ...(latest.data?.messages ?? [])].map((message) => [message.id, message])).values()];
+  // Keep every page the poll has returned. The poll returns only the newest
+  // page, so replacing it would drop messages that left that page after
+  // earlier history was loaded.
+  const [polled, setPolled] = useState<TeamChatMessage[]>([]);
+  useEffect(() => {
+    const page = latest.data?.messages;
+    if (page?.length) setPolled((previous) => [...new Map([...previous, ...page].map((message) => [message.id, message])).values()]);
+  }, [latest.data]);
+  const messages = [...new Map([...older, ...polled, ...(latest.data?.messages ?? [])].map((message) => [message.id, message])).values()]
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
   const latestId = latest.data?.messages.at(-1)?.id;
   useEffect(() => {
     if (shouldFollow.current && latestId) end.current?.scrollIntoView({ block: "nearest" });
@@ -68,7 +77,7 @@ function Conversation({ viewerId, companyId, room }: { viewerId: string; company
     {!latest.isError && <div ref={scrollArea} onScroll={() => {
       const area = scrollArea.current;
       if (area) shouldFollow.current = area.scrollHeight - area.scrollTop - area.clientHeight < 64;
-    }} className="min-h-32 max-h-[55vh] flex-1 space-y-4 overflow-y-auto rounded-md border border-border p-3">
+    }} className="min-h-32 max-h-(--sz-team-chat-history-max) flex-1 space-y-4 overflow-y-auto rounded-md border border-border p-3">
       {before && <Button type="button" size="sm" variant="outline" onClick={() => fetchOlder.mutate(before)} disabled={fetchOlder.isPending}>Load earlier messages</Button>}
       <ErrorText error={fetchOlder.error} />
       {latest.isPending ? <p className="text-sm text-muted-foreground">Loading messages…</p> : null}
@@ -108,7 +117,7 @@ function CompanyTeamChat({ viewerId, companyId }: { viewerId: string; companyId:
     },
   });
   const selected = rooms.data?.find((room) => room.id === roomId);
-  return <div className="grid min-w-0 grid-cols-1 divide-y divide-border md:grid-cols-[minmax(13rem,1fr)_3fr] md:divide-x md:divide-y-0">
+  return <div className="grid min-w-0 grid-cols-1 divide-y divide-border md:grid-cols-(--gtc-team-chat) md:divide-x md:divide-y-0">
     <aside aria-label="Team Chat conversations" className="min-w-0 space-y-4 p-4">
       <header>
         <h1 className="text-xl font-semibold">Team Chat</h1>
