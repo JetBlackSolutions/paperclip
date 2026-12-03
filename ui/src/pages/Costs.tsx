@@ -184,7 +184,7 @@ function FinanceSummaryCard({
   );
 }
 
-function UnbudgetedExecutionPanel({ scopes, action }: {
+export function UnbudgetedExecutionPanel({ scopes, action }: {
   scopes: NonNullable<BudgetOverview["unbudgetedExecution"]>;
   action: (scopeType: "agent" | "project", scopeId: string, name: string, action: BudgetExecutionControlInput["action"]) => ReactNode;
 }) {
