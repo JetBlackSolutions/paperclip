@@ -152,6 +152,30 @@ async function listUnbudgetedExecution(db: Db, companyId: string, policyRows: Po
   return scopes;
 }
 
+/** Manually paused agents and projects without a budget policy, the scopes `listUnbudgetedExecution` offers to resume. */
+async function countUnbudgetedPausedScopes(db: Db, companyId: string, policyRows: PolicyRow[]) {
+  const covered = (scopeType: BudgetScopeType) =>
+    policyRows.filter((row) => row.scopeType === scopeType).map((row) => row.scopeId);
+  const uncovered = (column: typeof agents.id | typeof projects.id, ids: string[]) =>
+    ids.length > 0 ? sql`${column} not in (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})` : undefined;
+  const [[agentCount], [projectCount]] = await Promise.all([
+    db.select({ count: sql<number>`count(*)::int` }).from(agents).where(and(
+      eq(agents.companyId, companyId),
+      sql`${agents.lifecycleHolds} @> '["manual"]'::jsonb`,
+      inArray(agents.lifecycleState, ["paused", "pausing"]),
+      uncovered(agents.id, covered("agent")),
+    )),
+    db.select({ count: sql<number>`count(*)::int` }).from(projects).where(and(
+      eq(projects.companyId, companyId),
+      isNull(projects.archivedAt),
+      sql`${projects.pausedAt} is not null`,
+      eq(projects.pauseReason, "manual"),
+      uncovered(projects.id, covered("project")),
+    )),
+  ]);
+  return { agents: agentCount?.count ?? 0, projects: projectCount?.count ?? 0 };
+}
+
 async function resolveScopeRecord(db: Db, scopeType: BudgetScopeType, scopeId: string): Promise<ScopeRecord> {
   if (scopeType === "company") {
     const row = await db
@@ -1056,7 +1080,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
 
     overview: async (companyId: string, execution?: BudgetExecutionVisibility): Promise<BudgetOverview> => {
       const rows = await listPolicyRows(companyId);
-      const [policies, activeIncidents, organization, unbudgetedExecution] = await Promise.all([
+      const [policies, activeIncidents, organization, unbudgetedExecution, unbudgetedPaused] = await Promise.all([
         mapBudgetReads(rows, async (row) => {
           const summary = await buildPolicySummary(row);
           if (!execution || (row.scopeType === "agent" && !execution.includeAgents)) {
@@ -1067,6 +1091,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
         listOpenIncidents(companyId),
         execution ? resolveScopeRecord(db, "company", companyId) : null,
         execution ? listUnbudgetedExecution(db, companyId, rows, execution.includeAgents) : undefined,
+        countUnbudgetedPausedScopes(db, companyId, rows),
       ]);
       return {
         companyId,
@@ -1074,8 +1099,10 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
         ...(unbudgetedExecution ? { unbudgetedExecution } : {}),
         policies,
         activeIncidents,
-        pausedAgentCount: new Set(policies.filter((policy) => policy.scopeType === "agent" && policy.paused).map((policy) => policy.scopeId)).size,
-        pausedProjectCount: new Set(policies.filter((policy) => policy.scopeType === "project" && policy.paused).map((policy) => policy.scopeId)).size,
+        pausedAgentCount: new Set(policies.filter((policy) => policy.scopeType === "agent" && policy.paused).map((policy) => policy.scopeId)).size
+          + unbudgetedPaused.agents,
+        pausedProjectCount: new Set(policies.filter((policy) => policy.scopeType === "project" && policy.paused).map((policy) => policy.scopeId)).size
+          + unbudgetedPaused.projects,
         pendingApprovalCount: activeIncidents.filter((incident) => incident.approvalStatus === "pending").length,
       };
     },

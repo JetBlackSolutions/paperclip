@@ -150,12 +150,15 @@ describeEmbeddedPostgres("budgetService release gate enforcement", () => {
     await setProjectExecutionPause(db, companyId, projectId, "pause", "board");
     expect((await unbudgeted()).unbudgetedExecution?.map(({ action }) => action)).toEqual(["resume", "resume"]);
     expect((await unbudgeted()).policies).toEqual([]);
+    // Paused scopes without a budget count in the totals, also for a reader who cannot pause them.
+    expect(await service.overview(companyId)).toMatchObject({ pausedAgentCount: 1, pausedProjectCount: 1 });
     // No lifecycle worker runs in this service test. Settle the pending Stop.
     await db.update(agents).set({ status: "paused", lifecycleState: "paused" }).where(eq(agents.id, agentId));
     await createAgentLifecycle(db).setManualExecutionPause(agentId, false);
     await setProjectExecutionPause(db, companyId, projectId, "resume", "board");
     const [scopes, policies] = await Promise.all([unbudgeted(), service.overview(other.companyId, { includeAgents: true })]);
     expect(scopes.unbudgetedExecution?.map(({ action }) => action)).toEqual(["pause", "pause"]);
+    expect(scopes).toMatchObject({ pausedAgentCount: 0, pausedProjectCount: 0 });
     expect(policies.unbudgetedExecution?.map(({ scopeId }) => scopeId)).toEqual([other.agentId, other.projectId]);
 
     await service.upsertPolicy(companyId, { scopeType: "agent", scopeId: agentId, amount: 100 }, null);

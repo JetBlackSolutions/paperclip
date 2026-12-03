@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Costs } from "./Costs";
+import { Costs, UnbudgetedExecutionPanel } from "./Costs";
 import { MemoryRouter } from "react-router-dom";
 
 const scopedAgentMock = vi.hoisted(() => vi.fn());
@@ -130,6 +130,8 @@ describe("Costs budget execution controls", () => {
 
     const unbudgeted = container.querySelector("details")!;
     expect(unbudgeted.open).toBe(false);
+    // Closed, the panel does not render a row per scope.
+    expect(unbudgeted.querySelectorAll("li")).toHaveLength(0);
     expect(unbudgeted.querySelector("summary")?.textContent).toContain("without budget policies");
     await act(async () => unbudgeted.querySelector("summary")!.click());
     expect(unbudgeted.open).toBe(true);
@@ -167,5 +169,33 @@ describe("Costs budget execution controls", () => {
     expect(container.textContent).not.toContain("Pause all agent work");
     expect(container.textContent).not.toContain("Resume organization work");
     queryClient.clear();
+  });
+
+  it("renders no scope rows while the uncapped list is closed and one action per scope once opened", async () => {
+    const scopes = Array.from({ length: 600 }, (_, index) => ({
+      scopeType: index % 2 ? "project" as const : "agent" as const,
+      scopeId: `scope-${index}`,
+      name: `Scope ${index}`,
+      action: index % 3 ? "pause" as const : "resume" as const,
+    }));
+    let actionCalls = 0;
+    const action = (_scopeType: string, scopeId: string) => {
+      // Bounded: each open render builds one action per scope, at most.
+      if (++actionCalls > scopes.length) throw new Error(`action renderer called ${actionCalls} times`);
+      return <button type="button">{scopeId}</button>;
+    };
+    root = createRoot(container);
+    await act(async () => root.render(<UnbudgetedExecutionPanel scopes={scopes} action={action} />));
+    const details = container.querySelector("details")!;
+    expect(details.open).toBe(false);
+    expect(actionCalls).toBe(0);
+    expect(container.querySelectorAll("li")).toHaveLength(0);
+
+    await act(async () => container.querySelector("summary")!.click());
+    expect(details.open).toBe(true);
+    // jsdom fires the toggle event in a later task.
+    await act(async () => { await vi.waitFor(() => expect(container.querySelectorAll("li")).toHaveLength(scopes.length)); });
+    expect(actionCalls).toBe(scopes.length);
+    expect(container.querySelectorAll("li")).toHaveLength(scopes.length);
   });
 });
