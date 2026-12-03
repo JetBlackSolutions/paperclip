@@ -267,6 +267,8 @@ export interface HeartbeatQueueDependencies extends Pick<HeartbeatRetryDependenc
   /** Before a dispatch pass, refresh admission inputs that have gone stale; null when current. */
   refreshRunAdmission?: () => Promise<void> | null;
   canStartNewExternalBotWork: (agent: typeof agents.$inferSelect) => Promise<boolean>;
+  /** Why an external bot cannot take new work now, in words for the person; null when it can or the reason is unknown. */
+  externalBotNewWorkBlockReason?: (agent: typeof agents.$inferSelect) => Promise<string | null>;
   executeRun: (runId: string) => Promise<void>;
   releaseIssueExecutionAndPromote: (run: Pick<HeartbeatRun, "id" | "companyId">, options?: { suppressImmediateRecovery?: boolean; resumeStrandedQueue?: boolean; deferredPostCommitEffects?: WakeQueuePostCommitEffect[] }) => Promise<unknown>;
   applyWakeQueuePostCommitEffects: (effects: WakeQueuePostCommitEffect[]) => Promise<void>;
@@ -460,6 +462,11 @@ export async function notifyOtherAgentsQueuedOnSettledIssue(db: Db, run: Pick<ty
   return true;
 }
 
+/** How long new work waits for an external bot (Grok Bot) that is not ready before the run is ended with the reason. */
+export const EXTERNAL_BOT_START_WAIT_MS = 30 * 60_000;
+/** The key under which a queued run's result records when it began waiting on an external bot. */
+export const EXTERNAL_AGENT_WAIT_KEY = "externalAgentWaitStartedAt";
+
 export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDependencies) {
   const {
     setRunStatusFromLive,
@@ -496,6 +503,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     listCompanyAgentOrgRows,
     executeRun,
     canStartNewExternalBotWork,
+    externalBotNewWorkBlockReason,
     activeRunExecutionPromises,
     activeWakeupPromises,
     instanceSettings,
@@ -2486,6 +2494,33 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
   }
 
   const declinedAgedClaimAt = new Map<string, number>();
+  /**
+   * Records when each queued run began waiting on an external bot that is not ready,
+   * keeping a start already recorded, and returns each run's start.
+   */
+  async function startExternalAgentWait(runIds: string[]): Promise<Map<string, number>> {
+    if (runIds.length === 0) return new Map();
+    await db.update(heartbeatRuns).set({
+      resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) || jsonb_build_object(${EXTERNAL_AGENT_WAIT_KEY}::text, now()::text)`,
+    }).where(and(inArray(heartbeatRuns.id, runIds), eq(heartbeatRuns.status, "queued"),
+      sql`not (coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) ? ${EXTERNAL_AGENT_WAIT_KEY}::text)`));
+    const rows = await db.select({ id: heartbeatRuns.id, at: sql<string | null>`${heartbeatRuns.resultJson}->>${EXTERNAL_AGENT_WAIT_KEY}::text` })
+      .from(heartbeatRuns).where(inArray(heartbeatRuns.id, runIds));
+    const starts = new Map<string, number>();
+    for (const row of rows) {
+      const at = row.at ? Date.parse(row.at) : NaN;
+      if (Number.isFinite(at)) starts.set(row.id, at);
+    }
+    return starts;
+  }
+
+  /** Removes the recorded wait from queued runs that are no longer waiting on the external bot alone. */
+  async function clearExternalAgentWait(runIds: string[]) {
+    if (runIds.length === 0) return;
+    await db.update(heartbeatRuns).set({ resultJson: sql`${heartbeatRuns.resultJson} - ${EXTERNAL_AGENT_WAIT_KEY}::text` })
+      .where(and(inArray(heartbeatRuns.id, runIds), eq(heartbeatRuns.status, "queued"),
+        sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) ? ${EXTERNAL_AGENT_WAIT_KEY}::text`));
+  }
 
   function noteDeclinedAgedClaim(run: QueuedRunCandidate, reason: string) {
     const now = Date.now();
@@ -2598,6 +2633,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     const rejectedClaims: Array<{ run: typeof heartbeatRuns.$inferSelect; err: HttpError }> = [];
     const deferredPostCommitEffects: WakeQueuePostCommitEffect[] = [];
     const deferredCancellations: Array<() => Promise<void>> = [];
+    const externalBotWaitsOver: Array<{ runId: string; reason: string | null }> = [];
     let cancellationReason: string | undefined;
     const settle = async () => {
       // Dispatch promoted inputs after the pass has ended.
@@ -2606,6 +2642,21 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       } finally {
         if (cancellationReason) await cancelActiveForAgentInternal(agentId, cancellationReason);
         await cancelRejectedQueuedRuns(rejectedClaims);
+        for (const { runId, reason } of externalBotWaitsOver) {
+          // The bot may have been repaired, or the run started, since the check in the pass.
+          const [current] = await db.select({ status: heartbeatRuns.status, startedAt: heartbeatRuns.startedAt })
+            .from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+          const agent = await getAgent(agentId);
+          // The wait start stays on the run until it ends, so a failed end is retried on the next pass.
+          if (current?.status !== "queued" || current.startedAt || !agent || await canStartNewExternalBotWork(agent)) continue;
+          await cancelRunInternal(
+            runId,
+            `Not started: the external agent was not ready to take new work for ${Math.round(EXTERNAL_BOT_START_WAIT_MS / 60_000)} minutes.`
+              + (reason ? ` ${reason}` : "") + " Repair its connection on Harness / Runtime, then send the request again.",
+            { errorCode: "external_agent_not_ready" },
+          ).catch((err) => logger.error({ err, runId },
+            "failed to end a queued run whose external agent stayed unready; the next pass retries it"));
+        }
         for (const cancel of deferredCancellations) {
           await cancel().catch((err) => logger.warn({ err, agentId },
             "queued heartbeat run refused by a pause hold could not be cancelled; the next claim retries it"));
@@ -2643,7 +2694,30 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       const queuedRuns = await listQueuedRunCandidates(agentId, cutoff);
       forgetSettledClaimBackoffs(agentId, queuedRuns);
       if (queuedRuns.length === 0) return [];
-      if (queuedRuns.every(run => !run.startedAt) && !await canStartNewExternalBotWork(agent)) return [];
+      const externalBotReady = !queuedRuns.every(run => !run.startedAt) || await canStartNewExternalBotWork(agent);
+      if (externalBotReady && agent.adapterType === "paperclip_runner") await clearExternalAgentWait(queuedRuns.map(run => run.id));
+      if (!externalBotReady) {
+        // New work waits for the external bot's connection to be repaired, but not without
+        // end: a run that nobody can start must not look like work in progress for hours.
+        // The wait counts only while the bot is the run's sole blocker: a run still waiting
+        // on another task starts no wait. Its start is stored on the run, so a restart
+        // neither resets nor extends it.
+        const dependencyReadiness = await listQueuedRunDependencyReadiness(agent.companyId, queuedRuns);
+        const dependenciesReady = (run: QueuedRunCandidate) => {
+          const issueId = readNonEmptyString(parseObject(run.contextSnapshot).issueId);
+          return issueId ? (dependencyReadiness.get(issueId)?.isDependencyReady ?? true) : true;
+        };
+        await clearExternalAgentWait(queuedRuns.filter(run => !dependenciesReady(run)).map(run => run.id));
+        const blockedByBot = queuedRuns.filter(dependenciesReady);
+        const waitStarts = await startExternalAgentWait(blockedByBot.map(run => run.id));
+        const now = Date.now();
+        const waitedOut = blockedByBot.filter(run => now - (waitStarts.get(run.id) ?? now) >= EXTERNAL_BOT_START_WAIT_MS);
+        if (waitedOut.length > 0) {
+          const reason = await externalBotNewWorkBlockReason?.(agent).catch(() => null);
+          externalBotWaitsOver.push(...waitedOut.map(run => ({ runId: run.id, reason: reason ?? null })));
+        }
+        return [];
+      }
 
       const dependencyReadiness = await listQueuedRunDependencyReadiness(agent.companyId, queuedRuns);
       const queuedIssueIds = [...new Set(queuedRuns.flatMap((run) => {

@@ -238,6 +238,16 @@ function createBroker(db: Db) {
         throw error;
       }
     },
+    /** The reason `canStartNewWork` is false, for the person waiting on the run. */
+    async newWorkBlockReason(companyId: string, agentId: string, bindingId: string, providerKind: "openai_dot" | "grok_bot" = "openai_dot"): Promise<string | null> {
+      try {
+        await this.snapshot(companyId, agentId, bindingId, providerKind);
+        return null;
+      } catch (error) {
+        if (error instanceof McpOAuthError) return error.message;
+        throw error;
+      }
+    },
     async snapshot(companyId: string, agentId: string, bindingId: string, providerKind: "openai_dot" | "grok_bot" = "openai_dot"): Promise<DotBindingSnapshot> {
       const state = await this.bindingForAgent(companyId, agentId);
       if (!state) {
