@@ -165,4 +165,34 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     await request(app).delete(url("/rooms/" + id + "/members/" + people.chris)).set(as("chris")).expect(200);
     await request(app).get(url("/rooms/" + id + "/messages")).set(as("chris")).expect(404);
   });
+
+  it("lets anyone leave, lets a company admin manage, and frees a channel name when the room empties", async () => {
+    const group = await request(app).post(url("/rooms")).send({
+      kind: "group", name: "Leaving test", memberUserIds: [people.chris, people.viewer],
+    }).expect(201);
+    const id = group.body.id as string;
+    const members = (actor: string) => request(app).get(url(`/rooms/${id}/members`)).set(as(actor)).expect(200);
+    expect((await members("viewer")).body).toMatchObject({ canManage: false, canLeave: true });
+    await request(app).post(url(`/rooms/${id}/members`)).set(as("chris")).send({ userId: people.bob }).expect(403);
+    await request(app).delete(url(`/rooms/${id}/members/${people.alice}`)).set(as("chris")).expect(403);
+    await request(app).delete(url(`/rooms/${id}/members/${people.viewer}`)).set(as("viewer")).expect(200);
+    await request(app).get(url(`/rooms/${id}/messages`)).set(as("viewer")).expect(404);
+    // The creator leaves. A company admin who is still in the room takes over.
+    await request(app).delete(url(`/rooms/${id}/members/${people.alice}`)).set(as("alice")).expect(200);
+    const chrisRole = and(eq(companyMemberships.companyId, companyId), eq(companyMemberships.principalId, people.chris!));
+    await db.update(companyMemberships).set({ membershipRole: "admin" }).where(chrisRole);
+    try {
+      expect((await members("chris")).body.canManage).toBe(true);
+      await request(app).post(url(`/rooms/${id}/members`)).set(as("chris")).send({ userId: people.viewer }).expect(200);
+      await request(app).delete(url(`/rooms/${id}/members/${people.viewer}`)).set(as("chris")).expect(200);
+    } finally {
+      await db.update(companyMemberships).set({ membershipRole: "member" }).where(chrisRole);
+    }
+
+    const channel = await request(app).post(url("/rooms")).send({ kind: "channel", name: "short-lived", visibility: "private" }).expect(201);
+    await request(app).post(url("/rooms")).send({ kind: "channel", name: "short-lived", visibility: "company" }).expect(409);
+    await request(app).delete(url(`/rooms/${channel.body.id}/members/${people.alice}`)).set(as("alice")).expect(200);
+    await request(app).get(url(`/rooms/${channel.body.id}/messages`)).set(as("alice")).expect(404);
+    await request(app).post(url("/rooms")).send({ kind: "channel", name: "short-lived", visibility: "company" }).expect(201);
+  });
 });

@@ -37,10 +37,14 @@ notifications, attachments, search, export, or Slack cutover behavior.
   invited grants access to that room's prior messages.
 - `GET /rooms/:roomId/members`, `POST /rooms/:roomId/members` with `userId`,
   and `DELETE /rooms/:roomId/members/:userId`: inspect active participants,
-  add or remove one as room creator, or leave as a noncreator.
+  add or remove one as the room creator or as a company owner or admin in the
+  room, or leave. Anyone can leave, including a viewer and the creator.
   Removals do not erase historical messages. A company channel can be rejoined.
-  Ownership transfer, archiving and permanent channel membership bans are
-  not included. Do not use company-wide visibility for restricted material.
+  When the last person leaves, the room and its messages are deleted and its
+  channel name can be used again. Creating a channel with a name that a
+  private channel uses returns 409, so a name collision reveals that the name
+  is taken. Ownership transfer, archiving and permanent channel membership
+  bans are not included. Do not use company-wide visibility for restricted material.
 
 This is a first step, not a Slack-retirement plan. Pilot regular company use
 first. Review unread indicators and notifications, search, retention/export,

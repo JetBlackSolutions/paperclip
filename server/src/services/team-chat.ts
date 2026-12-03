@@ -47,6 +47,12 @@ export function teamChatService(db: Db) {
     return room;
   }
 
+  // The creator manages a group or channel. A company owner or admin in the
+  // room can too, so a room does not lose its manager when the creator leaves.
+  function canManageRoom(room: { kind: string; createdBy: string | null }, userId: string, role: string) {
+    return room.kind !== "dm" && role !== "viewer" && (room.createdBy === userId || role === "owner" || role === "admin");
+  }
+
   async function withAudit<T>(work: (tx: Transaction, publications: ActivityPublication[]) => Promise<T>) {
     const publications: ActivityPublication[] = [];
     const result = await db.transaction((tx) => work(tx, publications));
@@ -173,7 +179,7 @@ export function teamChatService(db: Db) {
           .innerJoin(companyMemberships, eq(companyMemberships.principalId, authUsers.id))
           .where(and(memberScope(companyId, roomId), activeMembership(companyId)))
           .orderBy(asc(authUsers.name), asc(authUsers.id));
-        return { canManage: membership.role !== "viewer" && room.createdBy === userId, canLeave: membership.role !== "viewer" && room.createdBy !== userId, members };
+        return { canManage: canManageRoom(room, userId, membership.role), canLeave: true, members };
       });
     },
 
@@ -192,9 +198,9 @@ export function teamChatService(db: Db) {
 
     addMember(companyId: string, roomId: string, userId: string, targetUserId: string) {
       return withAudit(async (tx, publications) => {
-        await activeUser(tx, companyId, userId, true);
+        const membership = await activeUser(tx, companyId, userId, true);
         const room = await requireRoom(tx, companyId, roomId, userId);
-        if (room.kind === "dm" || room.createdBy !== userId) throw forbidden("Only the group or channel creator can add members");
+        if (!canManageRoom(room, userId, membership.role)) throw forbidden("Only the room creator or a company admin can add members");
         const [target] = await tx.select({ id: authUsers.id }).from(authUsers)
           .innerJoin(companyMemberships, eq(companyMemberships.principalId, authUsers.id))
           .where(and(activeMembership(companyId), eq(authUsers.id, targetUserId))).for("share");
@@ -208,15 +214,26 @@ export function teamChatService(db: Db) {
 
     removeMember(companyId: string, roomId: string, userId: string, targetUserId: string) {
       return withAudit(async (tx, publications) => {
-        await activeUser(tx, companyId, userId, true);
-        const room = await requireRoom(tx, companyId, roomId, userId, targetUserId === userId ? "update" : "share");
-        if (room.kind === "dm" || targetUserId === room.createdBy || (targetUserId !== userId && room.createdBy !== userId)) {
+        // Anyone may leave, including a viewer and the creator.
+        const leaving = targetUserId === userId;
+        const membership = await activeUser(tx, companyId, userId, !leaving);
+        // Serialize removals per room, so the last leaver always sees an empty room.
+        await tx.select({ id: teamChatRooms.id }).from(teamChatRooms).where(roomScope(companyId, roomId)).for("update");
+        const room = await requireRoom(tx, companyId, roomId, userId, leaving ? "update" : "share");
+        if (room.kind === "dm" || (!leaving && !canManageRoom(room, userId, membership.role))) {
           throw forbidden("You cannot remove this participant");
         }
         const removed = await tx.delete(teamChatMembers)
           .where(and(memberScope(companyId, roomId), eq(teamChatMembers.userId, targetUserId)))
           .returning({ userId: teamChatMembers.userId });
         if (removed.length) await audit(tx, publications, companyId, userId, "team_chat.member_removed", roomId);
+        // A room nobody is in is deleted with its messages, and its channel name is free again.
+        const [remaining] = await tx.select({ userId: teamChatMembers.userId }).from(teamChatMembers)
+          .where(memberScope(companyId, roomId)).limit(1);
+        if (!remaining) {
+          await tx.delete(teamChatRooms).where(roomScope(companyId, roomId));
+          await audit(tx, publications, companyId, userId, "team_chat.deleted", roomId);
+        }
         return { id: roomId };
       });
     },
