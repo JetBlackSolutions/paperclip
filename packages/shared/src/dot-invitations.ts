@@ -6,6 +6,10 @@ export interface DotBinding {
   status: string;
   connected: boolean;
   subscriptionVerified: boolean;
+  /** A ready pairing whose 24-hour event subscription lapsed. */
+  subscriptionExpired?: boolean;
+  /** False when the pairing has no refresh token, so its Dot must pair again once the subscription expires. */
+  renewable?: boolean;
   hasPendingChallenge: boolean;
   pairingExpiresAt: string | null;
   challengeExpiresAt: string | null;

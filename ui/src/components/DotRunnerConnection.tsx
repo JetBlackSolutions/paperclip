@@ -10,7 +10,7 @@ import { QueryErrorState, useQueryView } from "./QueryView";
 interface Connection {
   enabled: boolean;
   resourceUrl: string | null;
-  binding: { id: string; status: string; connected: boolean; subscriptionVerified: boolean; subscriptionExpired?: boolean; hasPendingChallenge: boolean;
+  binding: { id: string; status: string; connected: boolean; subscriptionVerified: boolean; subscriptionExpired?: boolean; renewable?: boolean; hasPendingChallenge: boolean;
     assignment?: { status: string; attentionRequired: boolean } | null } | null;
 }
 
@@ -62,7 +62,8 @@ export function DotRunnerConnection({ companyId, agentId, bindingId, onBinding }
     {state.data && !state.data.enabled && <p className="text-sm text-muted-foreground">Enable OpenAI Dot in experimental settings.</p>}
     {state.data?.resourceUrl && <p className="text-sm break-all">Private plugin MCP URL: <code>{state.data.resourceUrl}</code></p>}
     {b && <p className="text-sm">Connection: {b.status}. Event subscription: {b.subscriptionVerified ? "verified" : b.subscriptionExpired ? "expired" : "required"}.</p>}
-    {b?.subscriptionExpired && <p className="text-sm text-muted-foreground">Event subscriptions last up to 24 hours. Ask the Dot to subscribe again to paperclip.dot.mailbox_updated. You do not need to pair it again.</p>}
+    {b?.subscriptionExpired && b.renewable !== false && <p className="text-sm text-muted-foreground">Event subscriptions last up to 24 hours. Ask the Dot to subscribe again to paperclip.dot.mailbox_updated. You do not need to pair it again.</p>}
+    {b?.subscriptionExpired && b.renewable === false && <p className="text-sm text-destructive" role="alert">This Dot's event subscription expired, and the Dot was paired before renewable access, so it cannot subscribe again. Pair the Dot again.</p>}
     {b?.assignment && (b.assignment.status === "authority_unavailable"
       ? <p className="text-sm text-destructive" role="alert">Assignment access is unavailable. Paperclip has not confirmed an external stop or cleared the assignment for replacement work.</p>
       : <>
