@@ -53,8 +53,19 @@ function Conversation({ viewerId, companyId, room }: { viewerId: string; company
   // earlier history was loaded.
   const [polled, setPolled] = useState<TeamChatMessage[]>([]);
   useEffect(() => {
-    const page = latest.data?.messages;
-    if (page?.length) setPolled((previous) => [...new Map([...previous, ...page].map((message) => [message.id, message])).values()]);
+    const page = latest.data;
+    if (!page?.messages.length) return;
+    // More than a page arrived since the last poll, so the retained history no
+    // longer joins the newest page. Restart from that page; earlier pages then
+    // load without a gap.
+    const retained = new Set([...older, ...polled].map((message) => message.id));
+    if (retained.size && page.nextBefore && !page.messages.some((message) => retained.has(message.id))) {
+      setOlder([]);
+      setCursor(undefined);
+      setPolled(page.messages);
+      return;
+    }
+    setPolled((previous) => [...new Map([...previous, ...page.messages].map((message) => [message.id, message])).values()]);
   }, [latest.data]);
   const messages = [...new Map([...older, ...polled, ...(latest.data?.messages ?? [])].map((message) => [message.id, message])).values()]
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));

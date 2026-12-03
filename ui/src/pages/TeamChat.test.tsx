@@ -141,3 +141,36 @@ it("sends a message outside a secure context", async () => {
     else delete (globalThis.crypto as { randomUUID?: unknown }).randomUUID;
   }
 });
+
+it("restarts from the newest page when more than a page arrived between polls", async () => {
+  const message = (id: string, minute: number) => ({
+    id, authorUserId: "bob", authorName: "Bob", body: `message ${id}`, createdAt: `2026-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`,
+  });
+  fixture.messages.mockImplementation(async (_company: string, _room: string, before?: string) => before
+    ? { messages: [message("1", 1)], nextBefore: null }
+    : { messages: [message("2", 2), message("3", 3)], nextBefore: "cursor" });
+  await render();
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+  await waitForText("message 3");
+  const loadEarlier = () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Load earlier messages");
+  client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
+  await act(async () => loadEarlier()!.click());
+  await waitForText("message 1");
+
+  // Messages 4 to 9 arrived while the tab slept; the newest page is 8 and 9.
+  fixture.messages.mockImplementation(async (_company: string, _room: string, before?: string) => before === "cursor-8"
+    ? { messages: [message("6", 6), message("7", 7)], nextBefore: "cursor-6" }
+    : { messages: [message("8", 8), message("9", 9)], nextBefore: "cursor-8" });
+  await act(async () => client.refetchQueries({ queryKey: ["team-chat", "alice", "company", "dm", "messages"] }));
+  await waitForText("message 9");
+  const bodies = () => [...host.querySelectorAll('[aria-label="Messages"] li p')].map((node) => node.textContent);
+  expect(bodies()).toEqual(["message 8", "message 9"]);
+  client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
+  await act(async () => loadEarlier()!.click());
+  await waitForText("message 6");
+  expect(bodies()).toEqual(["message 6", "message 7", "message 8", "message 9"]);
+});
