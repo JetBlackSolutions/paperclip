@@ -219,7 +219,7 @@ function createBroker(db: Db) {
           .where(and(eq(assignments.companyId, companyId), eq(assignments.agentId, agentId),
             eq(assignments.bindingId, binding.id), eq(assignments.bindingGeneration, binding.generation),
             inArray(assignments.status, ["offered", "accepted"]),
-            inArray(heartbeatRuns.status, ["succeeded", "failed", "cancelled", "timed_out"])));
+            inArray(heartbeatRuns.status, ["succeeded", "interrupted", "failed", "cancelled", "timed_out"])));
         for (const { assignment } of terminal) {
           await tx.update(assignments).set({ status: "fenced" }).where(eq(assignments.id, assignment.id));
           if (binding.providerKind === "grok_bot") await tx.update(grokBotRoutines).set({ recoveryRequiredAt: new Date(), recoveryReason: "work_session", updatedAt: new Date() }).where(eq(grokBotRoutines.bindingId, binding.id));

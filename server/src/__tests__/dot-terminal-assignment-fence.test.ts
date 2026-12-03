@@ -31,7 +31,7 @@ describe("Dot assignment left accepted by a terminal run", () => {
     await temporary?.cleanup();
   });
 
-  async function leakedAssignment() {
+  async function leakedAssignment(runStatus: "failed" | "interrupted" = "failed") {
     const userId = randomUUID();
     await db.insert(authUsers).values({
       id: userId, name: "Ryan", email: `${userId}@example.test`, createdAt: new Date(), updatedAt: new Date(),
@@ -57,7 +57,7 @@ describe("Dot assignment left accepted by a terminal run", () => {
     }).returning();
     const [failedRun] = await db.insert(heartbeatRuns).values({
       companyId: company!.id, agentId: agent!.id, issueId: issue!.id, nativeIssueId: issue!.id,
-      status: "failed", runtimeMode: "native", driverKind: "openai_dot_mcp",
+      status: runStatus, runtimeMode: "native", driverKind: "openai_dot_mcp",
       errorCode: "native_session_interrupted", startedAt: new Date(Date.now() - 60_000), finishedAt: new Date(),
       // Runs started before an upgrade keep their older input schema.
       runnerProfileJson: { nativeExecutionInput: { schema: "paperclip.native-execution-input.v6", provider: {
@@ -76,8 +76,8 @@ describe("Dot assignment left accepted by a terminal run", () => {
   const overlap = (companyId: string, agentId: string) =>
     db.transaction(tx => assertNoExternalOverlap(tx, companyId, agentId));
 
-  it("fences the assignment when its run reaches a terminal status", async () => {
-    const f = await leakedAssignment();
+  it.each(["failed", "interrupted"] as const)("fences the assignment when its run ends %s", async runStatus => {
+    const f = await leakedAssignment(runStatus);
     await expect(overlap(f.company.id, f.agent.id)).rejects.toThrow("External work is live or unresolved");
 
     await reconcileDotNativeTerminalRun(db, f.failedRun);
