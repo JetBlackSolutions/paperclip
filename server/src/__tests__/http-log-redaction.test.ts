@@ -114,6 +114,37 @@ describe("HTTP logger redaction", () => {
     expect(output).not.toContain(canary);
     expect(JSON.parse(output.trim()).reqBody).toBe("[REDACTED]");
   });
+  it.each([[403, "/api/companies/company/team-chat/rooms/room/messages"], [409, "/API/COMPANIES/company/TEAM-CHAT/rooms/room/messages"], [500, "http://localhost/api/companies/company/team-chat/dms"]] as const)("keeps a rejected private Team Chat message out of %i diagnostics for %s", async (status, url) => {
+    const canary = "private-team-chat-canary";
+    const chunks: string[] = [];
+    const stream = new Writable({ write(chunk, _encoding, callback) { chunks.push(chunk.toString()); callback(); } });
+    const app = express();
+    app.use(createHttpLogger(pino({ redact: [...HTTP_LOG_REDACT_PATHS] }, stream)));
+    app.use(express.json());
+    app.post(/^\/api\/companies\/[^/]+\/team-chat\//i, (_req, res) => {
+      if (status === 500) (res as any).err = new Error(`Driver echoed ${canary}`);
+      res.status(status).end();
+    });
+    const server = createServer(app);
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing test listener");
+      await new Promise<void>((resolve, reject) => {
+        const client = httpRequest({ hostname: "127.0.0.1", port: address.port, method: "POST", path: url, headers: { "content-type": "application/json" } }, res => {
+          expect(res.statusCode).toBe(status);
+          res.resume(); res.on("end", resolve);
+        });
+        client.on("error", reject);
+        client.end(JSON.stringify({ body: canary, clientId: canary }));
+      });
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+    const output = chunks.join("");
+    expect(output).not.toContain(canary);
+    expect(JSON.parse(output.trim()).reqBody).toBe("[REDACTED]");
+  });
   it.each([
     { method: "POST", path: "/api/routine-triggers/public/private-url-canary/fire" },
     { method: "PUT", path: "/api/routine-triggers/public/private-url-canary/fire" },
