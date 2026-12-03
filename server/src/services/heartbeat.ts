@@ -65,6 +65,7 @@ import { runContentDeleted } from "./tool-access/connections/run-session-reset.j
 import { prepareHeartbeatTaskContext } from "./heartbeat/task-context.js";
 import { selectHeartbeatEnvironment, resolveSshAuthenticationBeforeRouting } from "./heartbeat/environment-selection.js";
 import { reconcileMuseNativeTerminalRun } from "./native-runtime/muse-terminal-reconciliation.js";
+import { reconcileDotNativeTerminalRun } from "./native-runtime/dot-terminal-reconciliation.js";
 import { prepareHeartbeatWorkspace, RetryWorkspaceRefused } from "./heartbeat/workspace-preparation.js";
 import { nativeRecoveryClaimRelinquished, ownNativeExecutionLeaseLapsed, releaseLapsedNativeRestartClaim } from "./native-runtime/native-execution-lease.js";
 import { executeHeartbeatRuntime, NativeSessionResumeScheduledError, NativeWorkspaceFinalizeScheduledError } from "./heartbeat/runtime-execution.js";
@@ -1345,7 +1346,19 @@ export function heartbeatService(
 
   const heartbeatQueue = createHeartbeatQueue(db, {
     canStartNewExternalBotWork: async agent => {
-      if (agent.adapterType !== "paperclip_runner" || agent.adapterConfig.provider !== "grok_bot") return true;
+      if (agent.adapterType !== "paperclip_runner") return true;
+      if (agent.adapterConfig.provider === "openai_dot") {
+        // An assignment left accepted by a run that already ended holds every
+        // later run at the admission guard. Fence it before the claim.
+        const bindingId = readNonEmptyString(agent.adapterConfig.dotBindingId);
+        if (bindingId) {
+          await dotRunnerBroker(db).reconcileTerminalAssignments(agent.companyId, agent.id, bindingId).catch(err => {
+            logger.warn({ err, agentId: agent.id, bindingId }, "Dot terminal assignment reconciliation failed; will retry");
+          });
+        }
+        return true;
+      }
+      if (agent.adapterConfig.provider !== "grok_bot") return true;
       const aiConnection = aiRuntimeConnectionBindingSchema.safeParse(agent.runtimeConfig?.aiConnection);
       if (aiConnection.success && aiConnection.data.mode === "router") return true;
       return dotRunnerBroker(db).canStartNewWork(agent.companyId, agent.id,
@@ -4420,7 +4433,10 @@ export function heartbeatService(
           adapterExecutionControls.delete(run.id);
         }
       }
-      if (latestRun) await reconcileMuseNativeTerminalRun(db, latestRun);
+      if (latestRun) {
+        await reconcileMuseNativeTerminalRun(db, latestRun);
+        await reconcileDotNativeTerminalRun(db, latestRun);
+      }
       // Scratch preparation is optional. Its removal cannot be the only proof
       // that a local legacy adapter's closed-stdio descendants stopped.
       if (caseHandoffCleanupSettled && latestRun?.runtimeMode === "legacy" && legacyLocalAdapterEntered) {

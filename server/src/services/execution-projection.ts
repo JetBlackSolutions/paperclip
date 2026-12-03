@@ -23,6 +23,7 @@ import { hasPendingRunCleanup } from "./execution-blocker.js";
 import { isAgentAwaitingSetup } from "../modules/agent-lifecycle/index.js";
 import { NATIVE_RESPONSE_WAKE_WAITING_REASON } from "./native-runtime/status-arbiter.js";
 import { agentQueueLinesForRuns } from "./heartbeat/queued-run-line.js";
+import { externalOverlapAgentIds } from "../modules/external-agents/index.js";
 import { isAcknowledgedLegacyUserStop, runStopPresentationJson } from "./run-cancellation.js";
 const MAX_PREDECESSOR_CLEANUP_CHECKS = 16;
 const ANOTHER_ROUTINE_TASK = "another task in this routine";
@@ -211,6 +212,10 @@ export async function executionProjectionsForRuns(
   const agentQueueByRun = queuedRuns.some(run => !run.startedAt)
     ? await read(() => agentQueueLinesForRuns(db, companyId, queuedRuns.filter(run => !run.startedAt), now))
     : new Map<string, NonNullable<ExecutionProjection["agentQueue"]>>();
+  // An external agent takes one assignment at a time. A never-started run
+  // waits at admission while that agent's earlier work is live or unresolved.
+  const externalOverlapAgents = await read(() => externalOverlapAgentIds(db, companyId,
+    queuedRuns.filter(run => !run.startedAt).map(run => run.agentId)));
   const issueIdOf = (run: Run) => run.nativeIssueId ?? text(run.contextSnapshot?.issueId);
   const queuedIssueIds = [...new Set(queuedRuns.map(issueIdOf).filter((id): id is string => !!id))];
   // A routine runs one execution at a time (issues_open_routine_execution_uq):
@@ -314,6 +319,7 @@ export async function executionProjectionsForRuns(
         currentResponseWait(run),
         agentQueueByRun.get(run.id),
         run.status === "queued" && !run.startedAt ? routineHolderByIssue.get(issueIdOf(run) ?? "") : undefined,
+        externalOverlapAgents.has(run.agentId),
       ),
     );
   }
@@ -344,6 +350,8 @@ export function projectExecution(
   agentQueue?: ExecutionProjection["agentQueue"],
   /** The open task of the same routine that holds the routine's one execution. */
   routineHolder?: string,
+  /** The agent's earlier external work is live or unresolved, so admission holds this run. */
+  externalWorkOutstanding = false,
 ): ExecutionProjection {
   const detail = coordinator?.failureDetail ?? {};
   const successorRunId = text(detail.successorRunId);
@@ -602,6 +610,12 @@ export function projectExecution(
     projection.cause = "routine_execution_in_progress";
     projection.nextAction = `This routine runs one task at a time and ${routineHolder === ANOTHER_ROUTINE_TASK ? "another of its tasks" : routineHolder} is still open with its run. This task starts automatically when that one finishes.`;
     return set("queued", `Waiting for ${routineHolder} to finish`);
+  }
+  // Checked before the agent's limit: a free slot would not start this run.
+  if (run.status === "queued" && !run.startedAt && externalWorkOutstanding) {
+    projection.cause = "external_agent_overlap";
+    projection.nextAction = "This agent works on one task at a time, and its earlier work has not been released yet. This turn starts automatically when it is.";
+    return set("queued", "Waiting for the agent's earlier work");
   }
   if (run.status === "queued" && !run.startedAt && agentQueue) {
     projection.cause = "agent_at_capacity";
