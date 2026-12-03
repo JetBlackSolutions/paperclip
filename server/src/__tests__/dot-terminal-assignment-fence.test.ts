@@ -31,7 +31,7 @@ describe("Dot assignment left accepted by a terminal run", () => {
     await temporary?.cleanup();
   });
 
-  async function leakedAssignment(runStatus: "failed" | "interrupted" = "failed") {
+  async function leakedAssignment(runStatus: "failed" | "interrupted" | "succeeded" = "failed") {
     const userId = randomUUID();
     await db.insert(authUsers).values({
       id: userId, name: "Ryan", email: `${userId}@example.test`, createdAt: new Date(), updatedAt: new Date(),
@@ -89,6 +89,28 @@ describe("Dot assignment left accepted by a terminal run", () => {
     expect(revoked).toHaveLength(1);
     await expect(overlap(f.company.id, f.agent.id)).resolves.toBeUndefined();
   });
+
+  // The Runner records a succeeded run as terminal before its finish receipt
+  // settles the assignment. Fencing it first would revoke a normal completion.
+  it("leaves a succeeded run's assignment for its finish receipt to settle", async () => {
+    const f = await leakedAssignment("succeeded");
+    // A queued follow-up makes the queue consider this agent.
+    await db.insert(heartbeatRuns).values({
+      companyId: f.company.id, agentId: f.agent.id, issueId: f.issue.id, status: "queued",
+      invocationSource: "on_demand", triggerDetail: "manual", contextSnapshot: { issueId: f.issue.id },
+    });
+    const heartbeat = heartbeatService(db);
+
+    await reconcileDotNativeTerminalRun(db, f.failedRun);
+    await heartbeat.resumeQueuedRuns();
+    await drainHeartbeatRunsToQuiescence(db, heartbeat);
+
+    const [assignment] = await db.select().from(dotRunnerAssignments).where(eq(dotRunnerAssignments.id, f.assignment.id));
+    expect(assignment?.status).toBe("accepted");
+    const revoked = await db.select().from(dotMailboxItems).where(and(
+      eq(dotMailboxItems.assignmentId, f.assignment.id), eq(dotMailboxItems.kind, "authority_revoked")));
+    expect(revoked).toHaveLength(0);
+  }, 60_000);
 
   it("releases a later queued chat run that the leaked assignment was holding", async () => {
     const f = await leakedAssignment();

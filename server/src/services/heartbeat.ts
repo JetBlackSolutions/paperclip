@@ -1348,11 +1348,12 @@ export function heartbeatService(
     canStartNewExternalBotWork: async agent => {
       if (agent.adapterType !== "paperclip_runner") return true;
       if (agent.adapterConfig.provider === "openai_dot") {
-        // An assignment left accepted by a run that already ended holds every
-        // later run at the admission guard. Fence it before the claim.
+        // An assignment left accepted by a run that ended unsuccessfully holds
+        // every later run at the admission guard. Fence it before the claim.
+        // A succeeded run's assignment settles through its finish receipt.
         const bindingId = readNonEmptyString(agent.adapterConfig.dotBindingId);
         if (bindingId) {
-          await dotRunnerBroker(db).reconcileTerminalAssignments(agent.companyId, agent.id, bindingId).catch(err => {
+          await dotRunnerBroker(db).reconcileTerminalAssignments(agent.companyId, agent.id, bindingId, { excludeSucceeded: true }).catch(err => {
             logger.warn({ err, agentId: agent.id, bindingId }, "Dot terminal assignment reconciliation failed; will retry");
           });
         }
