@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { TeamChatRoom, TeamChatMessage } from "@paperclipai/shared";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { ApiError } from "../api/api-error";
 import { teamChatApi } from "../api/team-chat";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useCompany } from "../context/CompanyContext";
@@ -75,10 +76,15 @@ function Conversation({ viewerId, companyId, room }: { viewerId: string; company
   }, [latestId]);
   const before = cursor === undefined ? latest.data?.nextBefore : cursor;
 
+  // A failed poll keeps cached history and the composer mounted. A 401, 403
+  // or 404 means access to the conversation ended, so hide them.
+  const accessEnded = latest.error instanceof ApiError && [401, 403, 404].includes(latest.error.status);
+  const loaded = Boolean(latest.data) && !accessEnded;
+
   function submit(event: FormEvent) {
     event.preventDefault();
     const text = body.trim();
-    if (!text || send.isPending || latest.isError) return;
+    if (!text || send.isPending || !loaded) return;
     if (retry.current?.body !== text) retry.current = { body: text, id: createUuid() };
     send.mutate(retry.current);
   }
@@ -86,7 +92,7 @@ function Conversation({ viewerId, companyId, room }: { viewerId: string; company
   return <section aria-label={room.name} className="flex min-h-0 min-w-0 flex-col gap-3 p-4">
     <h2 className="truncate text-lg font-semibold">{room.name}</h2>
     <ErrorText error={latest.error} />
-    {!latest.isError && <div ref={scrollArea} onScroll={() => {
+    {(loaded || !latest.isError) && <div ref={scrollArea} onScroll={() => {
       const area = scrollArea.current;
       if (area) shouldFollow.current = area.scrollHeight - area.scrollTop - area.clientHeight < 64;
     }} className="min-h-32 max-h-(--sz-team-chat-history-max) flex-1 space-y-4 overflow-y-auto rounded-md border border-border p-3">
@@ -105,7 +111,7 @@ function Conversation({ viewerId, companyId, room }: { viewerId: string; company
       </ol>
       <div ref={end} />
     </div>}
-    {!latest.isError && !latest.isPending && <form className="space-y-2" onSubmit={submit}>
+    {loaded && <form className="space-y-2" onSubmit={submit}>
       <label htmlFor="team-chat-message" className="text-sm font-medium">Message</label>
       <Textarea id="team-chat-message" value={body} maxLength={10000} onChange={(event) => setBody(event.target.value)} disabled={send.isPending} />
       <ErrorText error={send.error} />

@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TeamChat } from "./TeamChat";
 import { queryKeys } from "../lib/queryKeys";
+import { ApiError } from "../api/api-error";
 
 const fixture = vi.hoisted(() => ({
   viewerId: "alice",
@@ -193,4 +194,31 @@ it("keeps the open conversation and its draft when a room-list refresh fails", a
   await waitForText("Network hiccup");
   expect(host.querySelector<HTMLTextAreaElement>("textarea#team-chat-message")?.value).toBe("Half-written reply");
   expect(host.textContent).toContain("<b>plain text</b>");
+});
+
+it("keeps history and the draft through a failed message poll, and hides them when access ends", async () => {
+  await render();
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+  await waitForText("<b>plain text</b>");
+  const textarea = host.querySelector<HTMLTextAreaElement>("textarea#team-chat-message")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Half-written reply");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const messagesKey = ["team-chat", "alice", "company", "dm", "messages"];
+  fixture.messages.mockRejectedValue(new Error("Network hiccup"));
+  await act(async () => client.refetchQueries({ queryKey: messagesKey }));
+  await waitForText("Network hiccup");
+  expect(host.querySelector<HTMLTextAreaElement>("textarea#team-chat-message")?.value).toBe("Half-written reply");
+  expect(host.querySelector('[aria-label="Messages"]')?.textContent).toContain("<b>plain text</b>");
+
+  fixture.messages.mockRejectedValue(new ApiError("Conversation not found", 404, { error: "Conversation not found" }));
+  await act(async () => client.refetchQueries({ queryKey: messagesKey }));
+  await waitForText("Conversation not found");
+  expect(host.querySelector('[aria-label="Messages"]')).toBeNull();
+  expect(host.querySelector("textarea#team-chat-message")).toBeNull();
 });
