@@ -145,7 +145,7 @@ function CompanyTeamChat({ viewerId, companyId }: { viewerId: string; companyId:
         <Button type="submit" variant="outline" size="sm" disabled={!recipient || openDm.isPending}>Open DM</Button>
         <ErrorText error={openDm.error} />
       </form>}
-      {!rooms.isError && <nav aria-label="Direct messages" className="space-y-1">
+      {(rooms.data || !rooms.isError) && <nav aria-label="Direct messages" className="space-y-1">
         <h2 className="text-sm font-medium text-muted-foreground">Direct messages</h2>
         {rooms.isPending && <p className="text-sm text-muted-foreground">Loading conversations…</p>}
         {rooms.data?.map((room) => <Button key={room.id} type="button" variant={room.id === roomId ? "secondary" : "ghost"} className="w-full justify-start" aria-pressed={room.id === roomId} onClick={() => setRoomId(room.id)}>
@@ -153,7 +153,9 @@ function CompanyTeamChat({ viewerId, companyId }: { viewerId: string; companyId:
         </Button>)}
       </nav>}
     </aside>
-    {!rooms.isError && selected ? <Conversation key={selected.id} viewerId={viewerId} companyId={companyId} room={selected} />
+    {/* A failed background refresh keeps the cached rooms, so the open
+        conversation, its draft and loaded history stay mounted. */}
+    {selected ? <Conversation key={selected.id} viewerId={viewerId} companyId={companyId} room={selected} />
       : <p className="p-4 text-sm text-muted-foreground">Choose a conversation or start a direct message.</p>}
   </div>;
 }

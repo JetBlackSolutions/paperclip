@@ -174,3 +174,23 @@ it("restarts from the newest page when more than a page arrived between polls", 
   await waitForText("message 6");
   expect(bodies()).toEqual(["message 6", "message 7", "message 8", "message 9"]);
 });
+
+it("keeps the open conversation and its draft when a room-list refresh fails", async () => {
+  await render();
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+  await waitForText("<b>plain text</b>");
+  const textarea = host.querySelector<HTMLTextAreaElement>("textarea#team-chat-message")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Half-written reply");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  fixture.rooms.mockRejectedValue(new Error("Network hiccup"));
+  await act(async () => client.refetchQueries({ queryKey: ["team-chat", "alice", "company", "rooms"] }));
+  await waitForText("Network hiccup");
+  expect(host.querySelector<HTMLTextAreaElement>("textarea#team-chat-message")?.value).toBe("Half-written reply");
+  expect(host.textContent).toContain("<b>plain text</b>");
+});
