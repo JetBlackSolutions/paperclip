@@ -61,6 +61,10 @@ export function teamChatService(db: Db) {
   }
 
   async function requireRoom(tx: Transaction, companyId: string, roomId: string, userId: string, lock: "share" | "update" = "share") {
+    // Lock the room before the participant row, as removal and departure do, so
+    // a send and a removal cannot deadlock. Key share still lets other senders
+    // update the room's timestamp.
+    await tx.select({ id: teamChatRooms.id }).from(teamChatRooms).where(roomScope(companyId, roomId)).for("key share");
     const [room] = await tx.select({ id: teamChatRooms.id, kind: teamChatRooms.kind, createdBy: teamChatRooms.createdBy }).from(teamChatRooms)
       .innerJoin(teamChatMembers, and(memberScope(companyId, roomId), eq(teamChatMembers.roomId, teamChatRooms.id)))
       .where(and(roomScope(companyId, roomId), eq(teamChatMembers.userId, userId))).limit(1).for(lock, { of: teamChatMembers });
@@ -208,7 +212,8 @@ export function teamChatService(db: Db) {
       return withAudit(async (tx, publications) => {
         await activeUser(tx, companyId, userId, true);
         const [room] = await tx.select({ id: teamChatRooms.id }).from(teamChatRooms)
-          .where(and(roomScope(companyId, roomId), eq(teamChatRooms.kind, "channel"), eq(teamChatRooms.visibility, "company")));
+          .where(and(roomScope(companyId, roomId), eq(teamChatRooms.kind, "channel"), eq(teamChatRooms.visibility, "company")))
+          .for("key share");
         if (!room) throw notFound("Channel not found");
         const added = await tx.insert(teamChatMembers).values({ companyId, roomId, userId })
           .onConflictDoNothing().returning({ userId: teamChatMembers.userId });

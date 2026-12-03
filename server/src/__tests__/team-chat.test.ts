@@ -197,6 +197,24 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     await request(app).post(url("/rooms")).send({ kind: "channel", name: "short-lived", visibility: "company" }).expect(201);
   });
 
+  // A send locks the participant row, then the room. A removal locked the room
+  // first, so the two could deadlock and fail with a 500.
+  it("lets a participant send while being removed without a server error", async () => {
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const group = (await request(app).post(url("/rooms")).send({
+        kind: "group", name: `Race ${attempt}`, memberUserIds: [people.chris, people.viewer],
+      }).expect(201)).body.id as string;
+      const sends = Array.from({ length: 4 }, () => request(app).post(url(`/rooms/${group}/messages`)).set(as("chris"))
+        .send({ body: "Racing", clientId: randomUUID() }));
+      const [removed, ...sent] = await Promise.all([
+        request(app).delete(url(`/rooms/${group}/members/${people.chris}`)).set(as("chris")), ...sends,
+      ]);
+      statuses.push(removed.status, ...sent.map((response) => response.status));
+    }
+    expect(statuses.filter((status) => status >= 500)).toEqual([]);
+  }, 60_000);
+
   // Otherwise a removed person stays in a room unseen, and reactivation
   // returns everything posted while they were gone.
   it("takes a person who leaves the company out of its groups and channels, but keeps their DMs", async () => {
