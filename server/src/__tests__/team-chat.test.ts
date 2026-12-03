@@ -215,6 +215,24 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     expect(statuses.filter((status) => status >= 500)).toEqual([]);
   }, 60_000);
 
+  it("takes a member set back to pending out of its groups", async () => {
+    people.fran = `fran-${randomUUID()}`;
+    await db.insert(authUsers).values({
+      id: people.fran, name: "fran", email: `${people.fran}@example.test`, createdAt: new Date(), updatedAt: new Date(),
+    });
+    const [membership] = await db.insert(companyMemberships).values({
+      companyId, principalId: people.fran, principalType: "user", membershipRole: "member", status: "active",
+    }).returning();
+    const group = (await request(app).post(url("/rooms")).send({
+      kind: "group", name: "Pending check", memberUserIds: [people.fran, people.chris],
+    }).expect(201)).body.id as string;
+
+    await accessService(db).updateMember(companyId, membership!.id, { status: "pending" });
+    await accessService(db).updateMember(companyId, membership!.id, { status: "active" });
+
+    await request(app).get(url(`/rooms/${group}/messages`)).set(as("fran")).expect(404);
+  });
+
   // An invite retry locked the room, then the target's membership. Departure
   // locks the membership, then the room, so the two could deadlock.
   it("lets an invite retry race the invitee's departure without a deadlock", async () => {

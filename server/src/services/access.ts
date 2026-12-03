@@ -1232,7 +1232,12 @@ export function accessService(db: Db) {
         existing.status !== "suspended" &&
         nextStatus === "suspended"
       ) {
-        await sweepDepartingMemberAccess(tx, companyId, existing.principalId, now);
+        await sweepMemberConnectionAccess(tx, companyId, existing.principalId, now);
+      }
+      // Any move out of active membership, including back to pending, leaves
+      // the company's Team Chat groups and channels.
+      if (existing.principalType === "user" && existing.status === "active" && nextStatus !== "active") {
+        await leaveTeamChatRoomsOnDeparture(tx, companyId, existing.principalId);
       }
 
       const updated = await tx
