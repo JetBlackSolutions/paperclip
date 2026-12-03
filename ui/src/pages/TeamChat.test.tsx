@@ -113,3 +113,31 @@ it("keeps a message that leaves the newest page after earlier history was loaded
   const bodies = [...host.querySelectorAll('[aria-label="Messages"] li p')].map((node) => node.textContent);
   expect(bodies).toEqual(["message 1", "message 2", "message 3", "message 4"]);
 });
+
+// Plain-HTTP LAN and tailnet installs are not secure contexts, so the browser
+// has no crypto.randomUUID there.
+it("sends a message outside a secure context", async () => {
+  const randomUUID = Object.getOwnPropertyDescriptor(globalThis.crypto, "randomUUID");
+  Object.defineProperty(globalThis.crypto, "randomUUID", { value: undefined, configurable: true });
+  try {
+    fixture.send.mockResolvedValue({ id: "2", authorUserId: "alice", authorName: "Alice", body: "Hello", createdAt: "2026-01-01T00:01:00Z" });
+    await render();
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+    await waitForText("<b>plain text</b>");
+    const textarea = host.querySelector<HTMLTextAreaElement>("textarea#team-chat-message")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Hello");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Send")!.click());
+    await vi.waitFor(() => expect(fixture.send).toHaveBeenCalledWith("company", "dm", "Hello", expect.stringMatching(/^[0-9a-f-]{36}$/)));
+  } finally {
+    if (randomUUID) Object.defineProperty(globalThis.crypto, "randomUUID", randomUUID);
+    else delete (globalThis.crypto as { randomUUID?: unknown }).randomUUID;
+  }
+});

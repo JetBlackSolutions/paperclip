@@ -9,6 +9,7 @@ import { useCompany } from "../context/CompanyContext";
 import { formatDateTime } from "../lib/utils";
 import { useResolvedViewerId } from "../hooks/useResolvedViewerId";
 import { useAccountBoundMutation } from "../hooks/useAccountBoundMutation";
+import { createUuid } from "../lib/uuid";
 
 const roomsKey = (viewerId: string, companyId: string) => ["team-chat", viewerId, companyId, "rooms"] as const;
 const messagesKey = (viewerId: string, companyId: string, roomId: string) => ["team-chat", viewerId, companyId, roomId, "messages"] as const;
@@ -67,7 +68,7 @@ function Conversation({ viewerId, companyId, room }: { viewerId: string; company
     event.preventDefault();
     const text = body.trim();
     if (!text || send.isPending || latest.isError) return;
-    if (retry.current?.body !== text) retry.current = { body: text, id: crypto.randomUUID() };
+    if (retry.current?.body !== text) retry.current = { body: text, id: createUuid() };
     send.mutate(retry.current);
   }
 
