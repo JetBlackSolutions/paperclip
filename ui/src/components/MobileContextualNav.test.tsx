@@ -206,6 +206,30 @@ describe("Mobile contextual section switchers", () => {
     expect(appsRouteHasMobileNav("/PAP/apps/advanced/smoke-lab", false)).toBe(false);
   });
 
+  it("puts Create Agent before the first row, outside the scrolling roster", () => {
+    const onCreateAgent = vi.fn();
+    const agents = [
+      { id: "a1", name: "Chief of Staff", role: "ceo", status: "active", companyId: "company-1" },
+    ] as Parameters<typeof AgentConversationSidebar>[0]["agents"];
+
+    root = createRoot(container);
+    flushSync(() => {
+      root!.render(
+        <MemoryRouter initialEntries={["/PAP/chats/chief-of-staff"]}>
+          <AgentConversationSidebar agents={agents} onCreateAgent={onCreateAgent} />
+        </MemoryRouter>,
+      );
+    });
+
+    const create = [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent?.includes("Create a new agent"))!;
+    const roster = container.querySelector('nav[aria-label="Agent conversations"]')!;
+    expect(create.compareDocumentPosition(roster) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(create.closest(".overflow-y-auto")).toBeNull();
+    create.click();
+    expect(onCreateAgent).toHaveBeenCalledOnce();
+  });
+
   it("renders inline mobile switcher trigger for AgentConversationSidebar with active agent and other unread count", () => {
     const agents = [
       { id: "a1", name: "Chief of Staff", role: "ceo", status: "active", companyId: "company-1" },

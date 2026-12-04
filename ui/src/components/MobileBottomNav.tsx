@@ -1,3 +1,4 @@
+import { usePeopleChatAvailable } from "@/hooks/usePeopleChatAvailable";
 import { useCoordinatorWorkspaceEnabled } from "@/hooks/useCoordinatorWorkspaceEnabled";
 import { useMemo } from "react";
 import { useCoordinatorAttentionCount } from "@/hooks/useCoordinatorAttentionCount";
@@ -47,6 +48,8 @@ export function MobileBottomNav({ visible }: MobileBottomNavProps) {
   const { selectedCompanyId } = useCompany();
   const { openNewIssue } = useDialogActions();
   const { enabled: agentChatEnabled } = useAgentChatEnabled();
+  const peopleChatAvailable = usePeopleChatAvailable();
+  const chatAvailable = agentChatEnabled || peopleChatAvailable;
   const { enabled: coordinatorWorkspaceEnabled } = useCoordinatorWorkspaceEnabled();
   const inboxBadge = useInboxBadge(coordinatorWorkspaceEnabled ? null : selectedCompanyId);
   const { enabled: combinedInboxTasksEnabled } = useCombinedInboxTasksEnabled();
@@ -70,7 +73,7 @@ export function MobileBottomNav({ visible }: MobileBottomNavProps) {
       { type: "link", to: "/issues", label: "Tasks", icon: CircleCheck },
       { type: "link", to: "/decisions", label: "Inbox", icon: Inbox, badge: attentionCount },
       { type: "action", label: "New task", icon: SquarePen, onClick: () => openNewIssue() },
-    ] : !agentChatEnabled && !combinedInboxTasksEnabled ? [
+    ] : !chatAvailable && !combinedInboxTasksEnabled ? [
       { type: "link", to: homePath, label: "Home", icon: House },
       { type: "link", to: "/issues", label: "Tasks", icon: CircleCheck },
       { type: "action", label: "New Task", icon: SquarePen, onClick: () => openNewIssue() },
@@ -84,7 +87,7 @@ export function MobileBottomNav({ visible }: MobileBottomNavProps) {
       },
     ] : [
       { type: "link", to: homePath, label: "Home", icon: House },
-      ...(agentChatEnabled
+      ...(chatAvailable
         ? [{ type: "link", to: "/chats", label: "Chat", icon: MessageCircle } as MobileNavItem]
         : []),
       { type: "action", label: "New Task", icon: SquarePen, onClick: () => openNewIssue() },
@@ -100,7 +103,7 @@ export function MobileBottomNav({ visible }: MobileBottomNavProps) {
         ? [{ type: "link", to: "/inbox", label: "Inbox", icon: Inbox, badge: inboxBadge.inbox } as MobileNavItem]
         : []),
     ],
-    [openNewIssue, inboxBadge.inbox, agentChatEnabled, combinedInboxTasksEnabled, coordinatorWorkspaceEnabled, attentionCount, homePath, responsibilitiesHome],
+    [openNewIssue, inboxBadge.inbox, chatAvailable, combinedInboxTasksEnabled, coordinatorWorkspaceEnabled, attentionCount, homePath, responsibilitiesHome],
   );
 
   return (

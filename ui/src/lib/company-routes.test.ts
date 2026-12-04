@@ -8,6 +8,8 @@ import {
 
 describe("company routes", () => {
   it("keeps Team Chat inside the selected company", () => {
+    expect(isBoardPathWithoutPrefix("/chats/people/rooms")).toBe(true);
+    expect(applyCompanyPrefix("/chats/people/rooms?room=room-1", "PAP")).toBe("/PAP/chats/people/rooms?room=room-1");
     expect(isBoardPathWithoutPrefix("/team-chat")).toBe(true);
     expect(applyCompanyPrefix("/team-chat", "PAP")).toBe("/PAP/team-chat");
     expect(toCompanyRelativePath("/PAP/team-chat")).toBe("/team-chat");

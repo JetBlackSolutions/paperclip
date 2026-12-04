@@ -139,7 +139,7 @@ export function Sidebar() {
             <span className="truncate">New Task</span>
           </button>
           <SidebarNavItem to="/search" label="Search" icon={Search} />
-          {viewerId && viewerId !== "local-board" ? <SidebarNavItem to="/team-chat" label="Team Chat" icon={MessagesSquare} /> : null}
+          {viewerId && viewerId !== "local-board" ? <SidebarNavItem to="/chats" label="Chat" icon={MessagesSquare} /> : null}
           {responsibilitiesHome ? (
             <>
               <SidebarNavItem to="/responsibilities" label="Dashboard" icon={Compass} />

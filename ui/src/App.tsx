@@ -1,6 +1,10 @@
 import { AnnouncementVisitProvider } from "./context/AnnouncementVisitContext";
 import { useCoordinatorWorkspaceEnabled } from "./hooks/useCoordinatorWorkspaceEnabled";
 import { AgentChats } from "./pages/AgentChats";
+import { PEOPLE_CHAT_PATH } from "@/lib/company-routes";
+import { useSidebar } from "./context/SidebarContext";
+import { useAgentChatEnabled } from "./hooks/useAgentChatEnabled";
+import { usePeopleChatAvailable } from "./hooks/usePeopleChatAvailable";
 import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import type { ToolConnectionCredentialSource } from "@paperclipai/shared";
 import { Navigate, Outlet, Route, Routes, useActiveCompanyPrefix, useLocation, useParams } from "@/lib/router";
@@ -106,6 +110,18 @@ const WhatNeedsMe = lazy(() => import("./pages/WhatNeedsMe").then((module) => ({
 const DecisionQueuePage = lazy(() => import("./pages/DecisionQueuePage").then((module) => ({ default: module.DecisionQueuePage })));
 const BoardChat = lazy(() => import("./pages/BoardChat").then((module) => ({ default: module.BoardChat })));
 const TeamChat = lazy(() => import("./pages/TeamChat").then((module) => ({ default: module.TeamChat })));
+function ChatIndexRoute() {
+  const { enabled, loaded } = useAgentChatEnabled();
+  const peopleAvailable = usePeopleChatAvailable();
+  if (loaded && !enabled && peopleAvailable) return <Navigate to={PEOPLE_CHAT_PATH} replace />;
+  return <AgentChats />;
+}
+
+function PeopleChatRoute() {
+  const { isMobile } = useSidebar();
+  return <TeamChat desktop={!isMobile} />;
+}
+
 const CompanySettings = lazy(() => import("./pages/CompanySettings").then((module) => ({ default: module.CompanySettings })));
 const CompanyConnections = lazy(() => import("./pages/CompanyConnections").then((module) => ({ default: module.CompanyConnections })));
 const CompanyEnvironments = lazy(() => import("./pages/CompanyEnvironments").then((module) => ({ default: module.CompanyEnvironments })));
@@ -161,7 +177,7 @@ function boardRoutes(streamlinedUiEnabled: boolean, combinedInboxTasksEnabled: b
     <>
       <Route index element={<CompanyHomeRedirect />} />
       <Route path="dashboard" element={<Dashboard />} />
-      <Route path="team-chat" element={<TeamChat />} />
+      <Route path="team-chat" element={<Navigate to={PEOPLE_CHAT_PATH} replace />} />
       {/* Areas of responsibility (experimental): home when the flag is on. */}
       <Route element={<ResponsibilitiesGate />}>
         <Route path="responsibilities" element={<Responsibilities />} />
@@ -346,8 +362,9 @@ function boardRoutes(streamlinedUiEnabled: boolean, combinedInboxTasksEnabled: b
           <Route path="issues/recent" element={<Navigate to="/issues" replace />} />
         </>
       )}
-      <Route path="chats" element={<AgentChats />} />
+      <Route path="chats" element={<ChatIndexRoute />} />
       <Route path="chats/:agentRef" element={<AgentChat />} />
+      <Route path={PEOPLE_CHAT_PATH.slice(1)} element={<PeopleChatRoute />} />
       <Route path="issues/:issueId" element={<IssueDetail />} />
       {import.meta.env.DEV ? (
         <Route path="tests/perf/long-thread" element={<IssueChatLongThreadPerf />} />
