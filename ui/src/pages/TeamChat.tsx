@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
+import { PEOPLE_CHAT_PATH } from "@/lib/company-routes";
+import { Link, useNavigate, useSearchParams } from "@/lib/router";
+import { useAgentChatEnabled } from "@/hooks/useAgentChatEnabled";
 import { TeamChatRoomControls, TeamChatRoomPeople } from "./TeamChatRooms";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import type { TeamChatContact, TeamChatRoom, TeamChatMessage } from "@paperclipai/shared";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -129,78 +134,139 @@ function Conversation({ viewerId, companyId, room, contacts, canSend, onLeft }: 
   </section>;
 }
 
-function CompanyTeamChat({ viewerId, companyId }: { viewerId: string; companyId: string }) {
+function CompanyTeamChat({ viewerId, companyId, panel }: { viewerId: string; companyId: string; panel: "rail" | "conversation" | "mobile" }) {
   const client = useQueryClient();
-  const [recipient, setRecipient] = useState("");
-  const [roomId, setRoomId] = useState<string>();
+  const [recipients, setRecipients] = useState<string[]>([]);
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<"menu" | "dm" | "channel" | "browse">("menu");
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const roomId = params.get("room");
+  function setRoomId(id?: string) {
+    navigate(id ? `${PEOPLE_CHAT_PATH}?room=${encodeURIComponent(id)}` : PEOPLE_CHAT_PATH);
+  }
   const contacts = useQuery({ queryKey: ["team-chat", viewerId, companyId, "contacts"], queryFn: () => teamChatApi.contacts(companyId), retry: false });
   const rooms = useQuery({ queryKey: roomsKey(viewerId, companyId), queryFn: () => teamChatApi.rooms(companyId), refetchInterval: 8000, retry: false });
   const openDm = useAccountBoundMutation({
-    mutationFn: () => teamChatApi.openDm(companyId, recipient),
-    onSuccess: async ({ id }) => {
-      await client.invalidateQueries({ queryKey: roomsKey(viewerId, companyId) });
-      setRoomId(id);
-      setRecipient("");
-    },
+    mutationFn: (ids: string[]) => teamChatApi.openDm(companyId, ids),
+    onSuccess: ({ id }) => opened(id),
   });
   const access = useQuery({ queryKey: queryKeys.access.currentBoardAccess, queryFn: () => accessApi.getCurrentBoardAccess() });
   // The server refuses every Team Chat write from a viewer, so offer them none.
   const viewOnly = access.data?.memberships?.find((membership) => membership.companyId === companyId && membership.status === "active")?.membershipRole === "viewer";
   const selected = rooms.data?.find((room) => room.id === roomId);
-  return <div className="grid min-w-0 grid-cols-1 divide-y divide-border md:grid-cols-(--gtc-team-chat) md:divide-x md:divide-y-0">
-    <aside aria-label="Team Chat conversations" className="min-w-0 space-y-4 p-4">
-      <header>
-        <h1 className="text-xl font-semibold">Team Chat</h1>
-        <p className="text-sm text-muted-foreground">Talk with people, without starting an agent run.</p>
+  function changeOpen(next: boolean) {
+    setOpen(next);
+    if (!next) {
+      setMode("menu");
+      setRecipients([]);
+      openDm.reset();
+    }
+  }
+  async function opened(id: string) {
+    changeOpen(false);
+    setRoomId(id);
+    await client.invalidateQueries({ queryKey: roomsKey(viewerId, companyId) });
+  }
+  const title = {
+    menu: "New conversation",
+    dm: "New direct message",
+    channel: "New channel",
+    browse: "Browse company channels",
+  }[mode];
+  return <div className="min-w-0">
+    {panel !== "conversation" && <section aria-label="People conversations" className="min-w-0 space-y-4 p-3">
+      <header className="flex items-center justify-between gap-2">
+        <h1 className="text-lg font-semibold">People</h1>
+        {!viewOnly && access.isSuccess && !rooms.isError && !contacts.isError && <Dialog open={open} onOpenChange={changeOpen}>
+          <DialogTrigger asChild>
+            <Button variant="outline" size="sm" aria-label="New conversation"><Plus aria-hidden="true" />New</Button>
+          </DialogTrigger>
+          <DialogContent className="max-h-(--sz-team-chat-history-max) overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>{title}</DialogTitle>
+              <DialogDescription>
+                {mode === "menu" ? "Start a conversation with people in this company." : mode === "browse"
+                  ? "Find channels that anyone in the company can join." : "These messages do not start agent runs."}
+              </DialogDescription>
+            </DialogHeader>
+            {mode === "menu" ? <div className="grid gap-2">
+              <Button variant="outline" onClick={() => setMode("dm")}>New direct message</Button>
+              <Button variant="outline" onClick={() => setMode("channel")}>New channel</Button>
+              <Button variant="ghost" onClick={() => setMode("browse")}>Browse company channels</Button>
+            </div> : mode === "dm" ? <form className="space-y-3" onSubmit={(event) => {
+              event.preventDefault();
+              if (recipients.length > 0 && recipients.length <= 50 && !openDm.isPending) openDm.mutate(recipients);
+            }}>
+              <fieldset className="max-h-40 space-y-1 overflow-y-auto" disabled={openDm.isPending}>
+                <legend className="text-sm font-medium">Choose one or more people</legend>
+                {contacts.isPending && <p role="status" className="text-sm text-muted-foreground">Loading people…</p>}
+                {contacts.data?.length === 0 && <p className="text-sm text-muted-foreground">No other company members are available.</p>}
+                {contacts.data?.map(({ userId, name }) => <label key={userId} className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={recipients.includes(userId)} onChange={(event) => {
+                    const checked = event.target.checked;
+                    setRecipients((previous) => checked ? [...previous, userId] : previous.filter((id) => id !== userId));
+                  }} disabled={recipients.length >= 50 && !recipients.includes(userId)} />
+                  {name}
+                </label>)}
+              </fieldset>
+              <ErrorText error={openDm.error} />
+              <DialogFooter>
+                <Button type="button" variant="ghost" onClick={() => { setMode("menu"); setRecipients([]); openDm.reset(); }} disabled={openDm.isPending}>Back</Button>
+                <Button type="submit" disabled={!recipients.length || openDm.isPending}>Open conversation</Button>
+              </DialogFooter>
+            </form> : <TeamChatRoomControls key={mode} mode={mode} scope={{ viewerId, companyId }} contacts={contacts.data ?? []}
+              onOpened={opened} onBack={() => setMode("menu")} />}
+          </DialogContent>
+        </Dialog>}
       </header>
-      <ErrorText error={rooms.error ?? contacts.error} />
+      <ErrorText error={rooms.error ?? contacts.error ?? access.error} />
       {viewOnly && <p className="text-sm text-muted-foreground">You have view-only access. You can read conversations you are in, but not send messages or start conversations.</p>}
-      {!viewOnly && !rooms.isError && !contacts.isError && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); if (recipient && !openDm.isPending) openDm.mutate(undefined); }}>
-        <label htmlFor="team-chat-recipient" className="block text-sm font-medium">New direct message</label>
-        <select id="team-chat-recipient" value={recipient} onChange={(event) => setRecipient(event.target.value)} className="w-full rounded-md border border-input bg-background p-2 text-sm" disabled={openDm.isPending}>
-          <option value="">Choose a person</option>
-          {contacts.data?.map(({ userId, name }) => <option key={userId} value={userId}>{name}</option>)}
-        </select>
-        <Button type="submit" variant="outline" size="sm" disabled={!recipient || openDm.isPending}>Open DM</Button>
-        <ErrorText error={openDm.error} />
-      </form>}
-      {!viewOnly && !rooms.isError && !contacts.isError && <TeamChatRoomControls scope={{ viewerId, companyId }} contacts={contacts.data ?? []} onOpened={async (id) => {
-        await client.invalidateQueries({ queryKey: roomsKey(viewerId, companyId) });
-        setRoomId(id);
-      }} />}
       {(rooms.data || !rooms.isError) && <nav aria-label="Direct messages" className="space-y-1">
         <h2 className="text-sm font-medium text-muted-foreground">Direct messages</h2>
         {rooms.isPending && <p className="text-sm text-muted-foreground">Loading conversations…</p>}
-        {rooms.data?.filter((room) => room.kind === "dm").map((room) => <Button key={room.id} type="button" variant={room.id === roomId ? "secondary" : "ghost"} className="w-full justify-start" aria-pressed={room.id === roomId} onClick={() => setRoomId(room.id)}>
+        {rooms.data?.filter((room) => room.kind !== "channel").map((room) => <Button key={room.id} type="button" variant={room.id === roomId ? "secondary" : "ghost"} className="w-full justify-start" aria-pressed={room.id === roomId} onClick={() => setRoomId(room.id)}>
           <span className="truncate">{room.name}</span>
         </Button>)}
       </nav>}
-      {(rooms.data || !rooms.isError) && (["channel", "group"] as const).map((kind) => <nav key={kind} aria-label={kind === "channel" ? "Channels" : "Groups"} className="space-y-1">
-        <h2 className="text-sm font-medium text-muted-foreground">{kind === "channel" ? "Channels" : "Groups"}</h2>
-        {rooms.data?.filter((room) => room.kind === kind).map((room) => <Button key={room.id} type="button" variant={room.id === roomId ? "secondary" : "ghost"} className="w-full justify-start" aria-pressed={room.id === roomId} onClick={() => setRoomId(room.id)}>
-          <span className="truncate">{kind === "channel" ? "#" : ""}{room.name}</span>
+      {(rooms.data || !rooms.isError) && <nav aria-label="Channels" className="space-y-1">
+        <h2 className="text-sm font-medium text-muted-foreground">Channels</h2>
+        {rooms.data?.filter((room) => room.kind === "channel").map((room) => <Button key={room.id} type="button" variant={room.id === roomId ? "secondary" : "ghost"} className="w-full justify-start" aria-pressed={room.id === roomId} onClick={() => setRoomId(room.id)}>
+          <span className="truncate">#{room.name}</span>
         </Button>)}
-      </nav>)}
-    </aside>
+      </nav>}
+    </section>}
     {/* A failed background refresh keeps the cached rooms, so the open
         conversation, its draft and loaded history stay mounted. */}
-    {selected ? <Conversation key={selected.id} viewerId={viewerId} companyId={companyId} room={selected} contacts={contacts.data ?? []} canSend={!viewOnly} onLeft={async () => {
+    {panel !== "rail" && (selected ? <Conversation key={selected.id} viewerId={viewerId} companyId={companyId} room={selected} contacts={contacts.data ?? []} canSend={access.isSuccess && !viewOnly} onLeft={async () => {
       setRoomId(undefined);
       client.removeQueries({ queryKey: messagesKey(viewerId, companyId, selected.id) });
       await client.invalidateQueries({ queryKey: roomsKey(viewerId, companyId) });
     }} />
-      : <p className="p-4 text-sm text-muted-foreground">Choose a conversation or start a direct message.</p>}
+      : <p className="p-4 text-sm text-muted-foreground">Choose a conversation or start a direct message.</p>)}
   </div>;
 }
 
-export function TeamChat() {
+function ScopedTeamChat({ panel }: { panel: "rail" | "conversation" | "mobile" }) {
   const { selectedCompanyId } = useCompany();
-  const { setBreadcrumbs } = useBreadcrumbs();
-  useEffect(() => { setBreadcrumbs([{ label: "Team Chat" }]); }, [setBreadcrumbs]);
   const viewer = useResolvedViewerId();
   if (!selectedCompanyId || !viewer.loaded) return null;
   if (!viewer.userId || viewer.userId === "local-board") {
-    return <p className="p-4 text-sm text-muted-foreground">Sign in with a company account to use Team Chat.</p>;
+    return panel === "rail" ? null : <p className="p-4 text-sm text-muted-foreground">Sign in with a company account to chat with people.</p>;
   }
-  return <CompanyTeamChat key={JSON.stringify([viewer.userId, selectedCompanyId])} viewerId={viewer.userId} companyId={selectedCompanyId} />;
+  return <CompanyTeamChat key={JSON.stringify([viewer.userId, selectedCompanyId])} viewerId={viewer.userId} companyId={selectedCompanyId} panel={panel} />;
+}
+
+export function TeamChatRail() {
+  return <ScopedTeamChat panel="rail" />;
+}
+
+export function TeamChat({ desktop = false }: { desktop?: boolean }) {
+  const { setBreadcrumbs } = useBreadcrumbs();
+  const { enabled: agentsEnabled } = useAgentChatEnabled();
+  useEffect(() => { setBreadcrumbs([{ label: "Chat" }]); }, [setBreadcrumbs]);
+  return <>
+    {!desktop && agentsEnabled && <Button size="sm" variant="ghost" asChild><Link to="/chats">Agent chats</Link></Button>}
+    <ScopedTeamChat panel={desktop ? "conversation" : "mobile"} />
+  </>;
 }

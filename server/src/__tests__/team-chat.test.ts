@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
+import { ZodError } from "zod";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { activityLog, applyPendingMigrations, authUsers, companies, companyMemberships, createDb, heartbeatRuns } from "@paperclipai/db";
@@ -56,7 +57,7 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     });
     app.use(teamChatRoutes(db));
     const error: express.ErrorRequestHandler = (err, _req, res, _next) => {
-      res.status(err instanceof HttpError ? err.status : 500).json({ error: err.message });
+      res.status(err instanceof HttpError ? err.status : err instanceof ZodError ? 400 : 500).json({ error: err.message });
     };
     app.use(error);
   }, 90_000);
@@ -287,4 +288,51 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     await request(app).get(url(`/rooms/${solo.body.id}/messages`)).set(as("dana")).expect(404);
     await request(app).post(url("/rooms")).send({ kind: "channel", name: "dana-only", visibility: "private" }).expect(201);
   });
+
+  it("opens one fixed multi-recipient DM without exposing it to other company members", async () => {
+    people.outsider = `outsider-${randomUUID()}`;
+    await db.insert(authUsers).values({
+      id: people.outsider, name: "outsider", email: `${people.outsider}@example.test`, createdAt: new Date(), updatedAt: new Date(),
+    });
+    await db.insert(companyMemberships).values({
+      companyId, principalId: people.outsider, principalType: "user", membershipRole: "member", status: "active",
+    });
+    const previous = await request(app).post(url("/dms")).send({ recipientUserId: people.chris }).expect(200);
+    const compatible = await request(app).post(url("/dms")).send({ recipientUserIds: [people.chris] }).expect(200);
+    expect(compatible.body.id).toBe(previous.body.id);
+
+    const [opened, reopened] = await Promise.all([
+      request(app).post(url("/dms")).set(as("alice")).send({ recipientUserIds: [people.viewer, people.chris] }).expect(200),
+      request(app).post(url("/dms")).set(as("chris")).send({ recipientUserIds: [people.viewer, people.alice] }).expect(200),
+    ]);
+    const id = opened.body.id as string;
+    expect(reopened.body.id).toBe(id);
+    expect(id).not.toBe(previous.body.id);
+    const viewerRooms = await request(app).get(url("/rooms")).set(as("viewer")).expect(200);
+    expect(viewerRooms.body.find((room: { id: string }) => room.id === id))
+      .toMatchObject({ kind: "dm", name: "alice, chris" });
+    const path = url(`/rooms/${id}/messages`);
+    const message = { body: "Only these three people", clientId: randomUUID() };
+    await request(app).post(path).set(as("chris")).send(message).expect(200);
+    const viewerRead = await request(app).get(path).set(as("viewer")).expect(200);
+    expect(viewerRead.body.messages).toHaveLength(1);
+    expect(viewerRead.body.messages[0]).toMatchObject({ authorName: "chris", body: message.body });
+    await request(app).get(path).set(as("outsider")).expect(404);
+    await request(app).get(path).set(as("agent")).expect(403);
+    await request(app).post(url(`/rooms/${id}/members`)).send({ userId: people.outsider }).expect(403);
+    const oldRoom = await request(app).get(url(`/rooms/${previous.body.id}/messages`)).expect(200);
+    expect(oldRoom.body.messages.map((row: { body: string }) => row.body)).not.toContain(message.body);
+  });
+
+  it("rejects a multi-recipient DM unless all recipient identities are distinct, active, and in the company", async () => {
+    for (const recipientUserIds of [[], [people.chris, people.chris], [people.chris, people.alice], Array.from({ length: 51 }, () => randomUUID())]) {
+      await request(app).post(url("/dms")).send({ recipientUserIds }).expect(400);
+    }
+    for (const other of [people.guest, people.former]) {
+      await request(app).post(url("/dms")).send({ recipientUserIds: [people.chris, other] }).expect(404);
+    }
+    await request(app).post(url("/dms")).send({ recipientUserId: people.chris, recipientUserIds: [people.viewer] }).expect(400);
+    await request(app).post(url("/dms")).set(as("viewer")).send({ recipientUserIds: [people.chris, people.alice] }).expect(403);
+  });
+
 });
