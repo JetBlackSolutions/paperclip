@@ -16,6 +16,19 @@ agent can receive an authorized request and reply in that same room.
   recipient set starts a new DM without sharing the previous transcript.
   Existing named groups, channels, and personal agent chat history stay intact.
 
+## Current implementation boundary
+
+The fork-owned `server/src/services/mixed-chat` policy modules validate an
+explicit human ask, a run-bound context read, and a single retry-safe reply.
+They are not connected to an HTTP route, a database store, or an agent runner.
+They do not expose an agent picker, start a run, or grant access to any room.
+
+Before connecting them, implement a persistent store that locks each turn and
+its membership and run grants together, plus a restricted runner credential
+that cannot use ordinary agent tools. The dispatcher must use the standard
+budget admission path. Start with one supported runtime in staging; a fallback
+into personal agent chat is not a safe substitute.
+
 ## Dispatch and access boundary
 
 1. Use typed company/room/participant identities. Keep human and agent IDs
