@@ -246,7 +246,10 @@ resolution. Ordinary human-created tasks keep their creator's participation.
 Responsibility-repair audit entries do not establish personal participation,
 even when the repair is attributed to a human operator.
 These rules apply to existing tasks, Mine, unread counts, badges, and task toasts.
-Approvals retain their existing recipient and permission rules.
+Approvals retain their existing recipient and permission rules. A question
+addressed to someone else can appear as read-only context on a task you already
+participate in. It does not take over your composer or, by itself, reopen a task
+you archived. The addressed person still gets the request in their own queue.
 
 An advisory PR review does not require human completion approval because its
 rating is low, CI is pending or failing, or the PR is unmerged. After publication,

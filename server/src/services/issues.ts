@@ -3172,6 +3172,8 @@ export function inboxVisibleForUserCondition(companyId: string, userId: string) 
             FROM ${issueThreadInteractions}
             WHERE ${issueThreadInteractions.issueId} = ${issues.id}
               AND ${issueThreadInteractions.companyId} = ${companyId}
+              -- Human-addressed requests use the viewer-specific pending check below.
+              AND ${issueThreadInteractions.addresseeUserId} IS NULL
               AND ${issueThreadInteractions.kind} IN (
                 'suggest_tasks',
                 'ask_user_questions',

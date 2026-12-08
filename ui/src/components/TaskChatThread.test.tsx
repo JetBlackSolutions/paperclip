@@ -4521,6 +4521,27 @@ describe.each([true, false])("Unanswered question history (conversationMode=%s)"
     expect(props.onSubmitInteractionAnswers).toHaveBeenCalledWith(old, [{ questionId: "old-question", optionIds: ["yes"] }]);
   });
 
+  it("shows a question for someone else as read-only but lets its recipient answer", async () => {
+    const addressed = { ...old, addresseeUserId: "user-recipient" };
+    const submit = vi.fn(async () => undefined);
+    const show = (currentUserId: string) => render(<TaskChatThread {...props}
+      currentUserId={currentUserId}
+      userLabelMap={new Map([["user-recipient", "Taylor"]])}
+      comments={[]} interactions={[addressed]} onSubmitInteractionAnswers={submit} />);
+
+    show("user-board");
+    expect(container.textContent).toContain("Waiting for Taylor");
+    expect(takeover()).toBeNull();
+    expect(container.querySelector('[data-testid="task-chat-unanswered-question"]')).toBeNull();
+    expect(submit).not.toHaveBeenCalled();
+
+    show("user-recipient");
+    expect(takeover()?.textContent).toContain("Which color?");
+    await click("Yes");
+    await click("Submit answers");
+    expect(submit).toHaveBeenCalledWith(addressed, [{ questionId: "old-question", optionIds: ["yes"] }]);
+  });
+
   it("collapses a displayed question when a new user message arrives", async () => {
     render(<TaskChatThread {...props} comments={[]} interactions={[old]} />);
     expect(takeover()).not.toBeNull();

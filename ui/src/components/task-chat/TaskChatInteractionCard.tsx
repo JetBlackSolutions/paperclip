@@ -11,7 +11,7 @@ import { MarkdownBody } from "@/components/MarkdownBody";
 import { Button } from "@/components/ui/button";
 import { CircleHelp, ChevronRight } from "lucide-react";
 import { isOnboardingWelcomeChoice } from "@/lib/onboarding-chat";
-import { shouldHideInteractionCard } from "@/lib/issue-thread-interactions";
+import { isQuestionAddressedToAnotherUser, shouldHideInteractionCard } from "@/lib/issue-thread-interactions";
 import { TaskChatCompactInteractionCard } from "./TaskChatCompactInteractionCard";
 import { TaskChatPlanPreviewCard } from "./TaskChatPlanPreviewCard";
 import { markdownToPlainText } from "@/lib/markdown-plain-text";
@@ -88,6 +88,19 @@ export function TaskChatInteractionCard({
   }
   if (presentation === "timeline" && showUnansweredQuestion && !shouldHideInteractionCard(interaction) && interaction.kind === "ask_user_questions" && interaction.status === "pending") {
     const prompt = interaction.payload.questionSet?.questions[0]?.prompt ?? interaction.payload.questions[0]?.prompt ?? interaction.title ?? "Question";
+    const addresseeUserId = interaction.addresseeUserId;
+    if (addresseeUserId && isQuestionAddressedToAnotherUser(interaction, cardProps.currentUserId)) {
+      const recipient = cardProps.userLabelMap?.get(addresseeUserId) ?? "the addressed person";
+      return (
+        <div id={anchorId} data-interaction-id={interaction.id} className="flex w-full items-center gap-2 px-1 py-1.5 text-sm text-muted-foreground">
+          <CircleHelp aria-hidden className="h-3.5 w-3.5 shrink-0" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-xs">Waiting for {recipient}</span>
+            <span className="block truncate">{markdownToPlainText(prompt)}</span>
+          </span>
+        </div>
+      );
+    }
     return (
       <button
         type="button"
