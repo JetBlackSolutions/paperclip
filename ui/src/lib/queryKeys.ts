@@ -331,6 +331,10 @@ export const queryKeys = {
     recoveryActions: (id: string, actionId: string | null, runId: string | null) =>
       ["issues", id, "recovery-actions", actionId, runId] as const,
     allRecoveryActions: (id: string) => ["issues", id, "recovery-actions"] as const,
+    /** `refreshToken` changes when the task changes, so a finished run refreshes the list without polling. */
+    unconfirmedToolOutcomes: (id: string, refreshToken: string | null) =>
+      ["issues", id, "unconfirmed-tool-outcomes", refreshToken] as const,
+    allUnconfirmedToolOutcomes: (id: string) => ["issues", id, "unconfirmed-tool-outcomes"] as const,
     list: (companyId: string) => ["issues", companyId] as const,
     listIndex: (companyId: string) => ["issues", companyId, "list-index"] as const,
     onboardingFirstTask: (companyId: string) =>

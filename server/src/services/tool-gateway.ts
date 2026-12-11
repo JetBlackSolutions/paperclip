@@ -13639,7 +13639,7 @@ export function createToolGatewayService(
           connectionId: tool.connectionId, toolName: tool.name, risk: tool.risk,
         });
         if (unresolved) throw new ToolGatewayHttpError(409,
-          "A previous operation has an unconfirmed outcome. Reconcile it before repeating this operation; reads and independent work remain available.",
+          "A previous call to this tool has an unconfirmed outcome. Ask a person to confirm it under \"Confirm tool outcome\" on this task, then try again; reads and independent work remain available.",
           "recovery_effect_outcome_unresolved", { invocationId: unresolved });
       }
 

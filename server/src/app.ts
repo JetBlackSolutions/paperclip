@@ -214,6 +214,7 @@ import {
   mcpGatewayProtocolRoutes,
   toolGatewayRoutes,
 } from "./routes/tool-gateway.js";
+import { toolOutcomeConfirmationRoutes } from "./routes/tool-outcome-confirmations.js";
 import {
   connectionIntentBoardRoutes,
   runtimeConnectionIntentRoutes,
@@ -1127,6 +1128,7 @@ export async function createApp(
     (session, run) => toolGateway.browserUseSessionAuthorized({ ...session, runId: run.heartbeatRunId, invocationId: run.invocationId }));
   api.use(browserUseRoutes(db, browserUse));
   api.use(toolGatewayRoutes(db, toolGateway));
+  api.use(toolOutcomeConfirmationRoutes(db));
   api.use(mcpAppsRoutes(db, toolGateway));
   api.use(mcpSkillsRoutes(db, toolGateway));
   api.use(

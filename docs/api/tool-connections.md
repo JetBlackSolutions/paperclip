@@ -133,3 +133,38 @@ Otherwise the `200` response is `{ "available": false, "reason": "<reason>" }`:
 | `address_changed` | The instance address changed after this draft was saved. Saving the draft again uses the current address. A finished connection is set up for the current address instead, since reconnecting records it. |
 
 Errors: `404` when the connection does not exist or is not accessible, and `422` with code `aws_role_setup_unavailable` when the connection does not use an AWS role.
+
+## Unconfirmed Tool Outcomes
+
+A tool call can end without Paperclip knowing whether it took effect: it timed
+out, failed partway through, or its run ended while it was still executing. When
+the task is retried, Paperclip refuses to repeat a non-read call to that tool on
+that connection, and the agent receives `409` with reason code
+`recovery_effect_outcome_unresolved`. Only a person can release that block, so
+both routes below are board-only; agent keys receive `403`.
+
+```
+GET /api/issues/{issueId}/unconfirmed-tool-outcomes
+```
+
+The caller needs read access to the task. The `200` response has an `outcomes`
+array with up to 25 of the newest uncertain calls from finished runs. Each item
+has `invocationId`, `runId`, `connectionId`, `connectionName`, `toolName`,
+`upstreamToolName`, `status` (`timed_out`, `failed`, or `executing`),
+`errorCode`, `errorMessage`, and `startedAt`. Read-only calls are not listed,
+because a Retry may repeat them.
+
+```
+POST /api/issues/{issueId}/unconfirmed-tool-outcomes/{invocationId}/confirm
+{ "outcome": "applied" | "not_applied", "note": "optional, up to 2000 characters" }
+```
+
+The caller needs read access to the task and `runtime:manage` in its company.
+The answer is recorded as an `outcome_confirmed` tool-call event and a
+`tool_gateway.outcome_confirmed` activity entry, and either answer releases the
+block. The invocation keeps its original status. The response is `201` with
+`{ invocationId, outcome, confirmedAt, created: true }`. If someone already
+answered, the response is `200` with the earlier answer and `created: false`.
+The response is `404` when the call is not on this task, and `409` when its
+outcome is already known (`tool_outcome_not_uncertain`) or its run is still
+active (`tool_outcome_run_active`).
