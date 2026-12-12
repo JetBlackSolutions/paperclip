@@ -47,7 +47,8 @@ export function teamChatRoutes(db: Db, service = teamChatService(db)) {
 
   router.post("/companies/:companyId/team-chat/dms", validate(createTeamDmSchema), async (req, res) => {
     const { companyId, userId } = context(req);
-    res.json(await service.openDm(companyId, userId, req.body.recipientUserId));
+    const recipientUserIds = req.body.recipientUserIds ?? [req.body.recipientUserId];
+    res.json(await service.openDm(companyId, userId, recipientUserIds));
   });
 
   router.get("/companies/:companyId/team-chat/rooms/:roomId/messages", async (req, res) => {

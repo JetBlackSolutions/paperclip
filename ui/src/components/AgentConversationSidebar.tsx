@@ -139,8 +139,8 @@ export function AgentConversationSidebar({ agents, compact = false, mobileSwitch
     searchRef.current?.focus();
   }
   return <aside aria-labelledby={headingId} className="flex h-full min-h-0 flex-col border-r border-border bg-background">
-    <h2 id={headingId} className="sr-only">Chat contacts</h2>
-    <div className="flex shrink-0 items-center gap-2 px-3 pb-3 pt-5">
+    <h2 id={headingId} className="px-3 pt-3 text-sm font-medium text-muted-foreground">Agents</h2>
+    <div className="flex shrink-0 items-center gap-2 px-3 py-3">
       <div className="relative min-w-0 flex-1">
         <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input ref={searchRef} aria-label="Search chats" placeholder="Search chats" value={search} onChange={event => setSearch(event.target.value)}
@@ -149,6 +149,13 @@ export function AgentConversationSidebar({ agents, compact = false, mobileSwitch
         {search && <Button variant="ghost" size="icon-xs" aria-label="Clear search" className="absolute right-1 top-1/2 -translate-y-1/2" onClick={focusSearch}><X className="size-3" /></Button>}
       </div>
     </div>
+    {onCreateAgent && !loading && !error && (
+      <div className="shrink-0 px-3 pb-3">
+        <Button variant="outline" size="sm" className="w-full justify-start" onClick={onCreateAgent}>
+          <Plus aria-hidden="true" />Create a new agent
+        </Button>
+      </div>
+    )}
     <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 pb-3 scrollbar-auto-hide">
       <span role="status" className="sr-only">{loading ? "Loading agents" : `${visible.length} ${visible.length === 1 ? "agent" : "agents"}`}</span>
       {historyLoading && <p role="status" className="px-2 text-xs text-muted-foreground">Loading chat history…</p>}
@@ -191,11 +198,7 @@ export function AgentConversationSidebar({ agents, compact = false, mobileSwitch
         {!agents.length && <Button variant="outline" size="sm" onClick={() => setPickerOpen(true)}>Choose an agent</Button>}
         {agents.length > 0 && <Button variant="outline" size="sm" onClick={focusSearch}>Clear search</Button>}
       </div>}
-      {onCreateAgent && !loading && !error && <button type="button" onClick={onCreateAgent}
-        className="flex min-w-0 items-center gap-3 rounded-md px-2.5 py-3 text-left hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-        <span aria-hidden className="flex size-10 shrink-0 items-center justify-center"><span className="agent-contact-create flex size-8 items-center justify-center bg-muted"><Plus className="size-5 text-foreground" /></span></span>
-        <span className="text-sm font-medium">Create a new agent</span>
-      </button>}
+
     </div>
     {onBrowse && <div className="shrink-0 px-3 py-4">
       <Button variant="ghost" size="sm" className="w-full justify-start gap-2 px-2 text-muted-foreground" onClick={onBrowse}>

@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
 import { TeamChat } from "./TeamChat";
 import { queryKeys } from "../lib/queryKeys";
 import { ApiError } from "../api/api-error";
@@ -19,8 +20,10 @@ const fixture = vi.hoisted(() => ({
   access: vi.fn(),
   discover: vi.fn(),
   join: vi.fn(),
+  createRoom: vi.fn(),
 }));
 vi.mock("../context/CompanyContext", () => ({ useCompany: () => ({ selectedCompanyId: "company" }) }));
+vi.mock("../hooks/useAgentChatEnabled", () => ({ useAgentChatEnabled: () => ({ enabled: false }) }));
 vi.mock("../context/BreadcrumbContext", () => ({ useBreadcrumbs: () => ({ setBreadcrumbs: fixture.breadcrumbs }) }));
 vi.mock("../hooks/useResolvedViewerId", () => ({ useResolvedViewerId: () => ({ loaded: true, userId: fixture.viewerId }) }));
 vi.mock("../api/team-chat", () => ({ teamChatApi: fixture }));
@@ -54,7 +57,7 @@ afterEach(async () => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
 });
 async function render() {
-  await act(async () => root.render(<QueryClientProvider client={client}><TeamChat /></QueryClientProvider>));
+  await act(async () => root.render(<MemoryRouter initialEntries={["/chats/people/rooms"]}><QueryClientProvider client={client}><TeamChat /></QueryClientProvider></MemoryRouter>));
 }
 async function waitForText(text: string) {
   await vi.waitFor(async () => {
@@ -275,14 +278,12 @@ it("joins a discoverable company channel from the browser and opens it", async (
     return { id: channel.id };
   });
   await render();
-  await waitForText("Browse company channels");
-  const summary = [...host.querySelectorAll("summary")].find((element) => element.textContent === "Browse company channels")!;
-  await act(async () => summary.click());
+  await openNew("Browse company channels");
   await vi.waitFor(async () => {
     await act(async () => {});
-    expect(host.querySelector('button[aria-label="Join #general"]')).not.toBeNull();
+    expect(document.querySelector('button[aria-label="Join #general"]')).not.toBeNull();
   });
-  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Join #general"]')!.click());
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Join #general"]')!.click());
   await vi.waitFor(async () => {
     await act(async () => {});
     expect(fixture.join).toHaveBeenCalledWith("company", "general");
@@ -294,10 +295,48 @@ it("offers a viewer no Team Chat actions the server would refuse", async () => {
   fixture.access.mockResolvedValue({ memberships: [{ companyId: "company", status: "active", membershipRole: "viewer" }] });
   await render();
   await waitForText("You have view-only access");
-  expect(host.querySelector("#team-chat-recipient")).toBeNull();
-  expect(host.textContent).not.toContain("Create a group or channel");
+  expect(host.querySelector('[aria-label="New conversation"]')).toBeNull();
+  expect(host.textContent).not.toContain("New channel");
   expect(host.textContent).not.toContain("Browse company channels");
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
   await waitForText("<b>plain text</b>");
   expect(host.querySelector("textarea#team-chat-message")).toBeNull();
+});
+
+async function openNew(label: string) {
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(host.querySelector('[aria-label="New conversation"]')).not.toBeNull();
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="New conversation"]')!.click());
+  const button = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((item) => item.textContent === label)!;
+  await act(async () => button.click());
+}
+
+it("uses one DM flow for multiple people without an upfront form", async () => {
+  fixture.contacts.mockResolvedValue([{ userId: "bob", name: "Bob" }, { userId: "chris", name: "Chris" }]);
+  fixture.openDm.mockImplementation(async () => {
+    fixture.rooms.mockResolvedValue([{ id: "multi", kind: "dm", name: "Bob, Chris" }]);
+    return { id: "multi" };
+  });
+  await render();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await openNew("New direct message");
+  const dialog = document.querySelector('[role="dialog"]')!;
+  const recipients = Array.from(dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+  expect(recipients).toHaveLength(2);
+  await act(async () => recipients.forEach((recipient) => recipient.click()));
+  await act(async () => dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+  await waitForText("Bob, Chris");
+  expect(fixture.openDm).toHaveBeenCalledWith("company", ["bob", "chris"]);
+  expect(fixture.createRoom).not.toHaveBeenCalled();
+});
+
+it("opens channel creation directly with private visibility as the default", async () => {
+  await render();
+  await openNew("New channel");
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.querySelector('input[placeholder="project-delivery"]')).not.toBeNull();
+  expect(dialog.querySelector<HTMLSelectElement>("select")?.value).toBe("private");
+  expect(dialog.textContent).not.toContain("Conversation type");
 });

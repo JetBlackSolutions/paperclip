@@ -6403,7 +6403,7 @@ registry.registerPath({
 registry.registerPath({
   method: "post", path: "/api/companies/{companyId}/team-chat/dms", tags: ["team-chat"],
   summary: "Open or reuse a direct message",
-  description: `${teamChatAccess} Returns the one DM between the two people, creating it if needed. Viewers get 403.`,
+  description: `${teamChatAccess} Returns the private DM for the exact participant set, creating it if needed. Pass one to 50 distinct other company members. The legacy singular recipient field still works. Viewers get 403.`,
   request: { params: teamChatParams, body: jsonBody(createTeamDmSchema) },
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
 });
