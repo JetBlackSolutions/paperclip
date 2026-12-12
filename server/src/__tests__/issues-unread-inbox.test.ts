@@ -80,6 +80,32 @@ describeEmbeddedPostgres("Mine unread badge", () => {
     expect((await issueService(ctx.db).unreadInboxIssueIds(companyId, userId, readable)).sort()).toEqual([ids.humanReply, ids.statusChange].sort());
   });
 
+  it("only resurfaces a personally archived task for the addressed human", async () => {
+    const { companyId, userId } = await seedCompanyWithBoardAccess(ctx.db, "Mine addressed archives");
+    const recipient = "recipient-user";
+    const foreignTask = randomUUID();
+    const ownTask = randomUUID();
+    await ctx.db.insert(issues).values([foreignTask, ownTask].map(id => ({
+      id, companyId, title: id, createdByUserId: userId, status: "todo", createdAt: old, updatedAt: old,
+    })));
+    await ctx.db.insert(issueInboxArchives).values([foreignTask, ownTask].flatMap(issueId =>
+      [userId, recipient].map(viewer => ({ companyId, issueId, userId: viewer, archivedAt: commentAt })),
+    ));
+    await ctx.db.insert(issueThreadInteractions).values([foreignTask, ownTask].map(issueId => ({
+      companyId, issueId, kind: "request_confirmation", status: "pending",
+      addresseeUserId: issueId === foreignTask ? recipient : userId,
+      effectiveResolverPolicy: "human_only", effectiveResolverPolicySource: "requested",
+      payload: { version: 1 as const, prompt: "Accept?" }, createdAt: newer,
+    })));
+    // Other new activity would make the bad archive resurfacing visible as unread.
+    await ctx.db.insert(issueComments).values({
+      companyId, issueId: foreignTask, body: "Automated activity", createdAt: newer,
+    });
+    const svc = issueService(ctx.db);
+    expect(await svc.unreadInboxIssueIds(companyId, userId, readable)).toEqual([ownTask]);
+    expect(await svc.unreadInboxIssueIds(companyId, recipient, readable)).toEqual([foreignTask]);
+  });
+
   it("applies read restrictions and returns fresh unread state through the badge route", async () => {
     const { companyId, userId, actor } = await seedCompanyWithBoardAccess(ctx.db, "Mine access");
     const [visible, denied] = [randomUUID(), randomUUID()];

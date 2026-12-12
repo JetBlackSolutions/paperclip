@@ -59,6 +59,16 @@ import type {
 } from "@paperclipai/shared";
 import { safeExternalHttpUrl, safeNavigableUrl } from "./safe-url";
 
+/** An addressed human question is informational for everyone else. */
+export function isQuestionAddressedToAnotherUser(
+  interaction: IssueThreadInteraction,
+  currentUserId?: string | null,
+): boolean {
+  return interaction.kind === "ask_user_questions"
+    && !!interaction.addresseeUserId
+    && interaction.addresseeUserId !== currentUserId;
+}
+
 export function isInteractionPreparingApproval(interaction: IssueThreadInteraction): boolean {
   return interaction.status === "pending"
     && interaction.acceptanceBlocker === "workspace_sync_pending";
