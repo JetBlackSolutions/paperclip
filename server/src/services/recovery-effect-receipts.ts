@@ -2,6 +2,7 @@ import { and, desc, eq, gt, sql, ne, or, inArray } from "drizzle-orm";
 import { activityLog, heartbeatRuns, toolInvocations, type Db } from "@paperclipai/db";
 import { getSecretProvider } from "../secrets/provider-registry.js";
 import { recoveryRunAncestry } from "./recovery-run-ancestry.js";
+import { toolOutcomeNotConfirmed, UNCERTAIN_TOOL_INVOCATION_STATUSES } from "./tool-outcome-fence.js";
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -34,7 +35,8 @@ async function settleUnknownApiReceipt(db: Db, input: { companyId: string; issue
 /** Generic upstream tools have no common authoritative result-query protocol.
  * Preserve their uncertain mutation fence across recovery. Exact publication
  * protocols can reconcile through their existing owner instead. No transcript
- * assertion or new call/idempotency key clears an old uncertain operation. */
+ * assertion or new call/idempotency key clears an old uncertain operation;
+ * only a person's confirmation (`confirmToolOutcome`) releases it. */
 export async function unresolvedRecoveryToolInvocation(db: Db, input: {
   companyId: string; issueId: string; runId: string; connectionId: string;
   toolName: string; risk: string;
@@ -50,8 +52,9 @@ export async function unresolvedRecoveryToolInvocation(db: Db, input: {
       eq(toolInvocations.connectionId, input.connectionId), eq(toolInvocations.toolName, input.toolName),
       ne(toolInvocations.runId, input.runId),
       sql`${toolInvocations.riskLevel} is distinct from 'read'`,
-      inArray(toolInvocations.status, ["executing", "failed", "timed_out"]),
+      inArray(toolInvocations.status, [...UNCERTAIN_TOOL_INVOCATION_STATUSES]),
       sql`${toolInvocations.startedAt} is not null`,
+      toolOutcomeNotConfirmed(),
       sql`${heartbeatRuns.createdAt} < (select created_at from heartbeat_runs
         where id = ${input.runId} and company_id = ${input.companyId})`,
     )).limit(1);

@@ -23,3 +23,15 @@ export async function assertNoExternalOverlap(tx: ExternalAdmissionTransaction, 
   const [claimed] = await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId,companyId),eq(heartbeatRuns.agentId,agentId),eq(heartbeatRuns.status,"running"),or(inArray(heartbeatRuns.driverKind,["openai_dot_mcp","grok_bot_mcp","muse_external"]),sql`exists (select 1 from ${agents} where ${agents.id} = ${agentId}::uuid and ${agents.companyId} = ${companyId}::uuid and ${agents.adapterConfig}->>'provider' in ('openai_dot','grok_bot','muse'))`))).limit(1);
   if (hold || muse || dot || claimed) throw conflict("External work is live or unresolved for this agent. Reconcile the exact assignment before starting another run.", { code: "external_agent_overlap" });
 }
+/** Read-only batch form of assertNoExternalOverlap's predicate, for status display. Admission still decides. */
+export async function externalOverlapAgentIds(db: Pick<Db, "select">, companyId: string, agentIds: readonly string[]): Promise<Set<string>> {
+  if (!agentIds.length) return new Set();
+  const ids = [...new Set(agentIds)];
+  const [holds, muse, dot, claimed] = await Promise.all([
+    db.select({ agentId: externalAgentHolds.agentId }).from(externalAgentHolds).where(and(eq(externalAgentHolds.companyId,companyId),inArray(externalAgentHolds.agentId,ids),isNull(externalAgentHolds.releasedAt),or(eq(externalAgentHolds.workerUnknown,true),eq(externalAgentHolds.nativeEffectsUnknown,true)))),
+    db.select({ agentId: museRunnerAssignments.agentId }).from(museRunnerAssignments).where(and(eq(museRunnerAssignments.companyId,companyId),inArray(museRunnerAssignments.agentId,ids),inArray(museRunnerAssignments.status,["offered","claimed","accepted"]))),
+    db.select({ agentId: dotRunnerAssignments.agentId }).from(dotRunnerAssignments).where(and(eq(dotRunnerAssignments.companyId,companyId),inArray(dotRunnerAssignments.agentId,ids),inArray(dotRunnerAssignments.status,["offered","accepted"]))),
+    db.select({ agentId: heartbeatRuns.agentId }).from(heartbeatRuns).innerJoin(agents, and(eq(agents.id, heartbeatRuns.agentId), eq(agents.companyId, heartbeatRuns.companyId))).where(and(eq(heartbeatRuns.companyId,companyId),inArray(heartbeatRuns.agentId,ids),eq(heartbeatRuns.status,"running"),or(inArray(heartbeatRuns.driverKind,["openai_dot_mcp","grok_bot_mcp","muse_external"]),sql`${agents.adapterConfig}->>'provider' in ('openai_dot','grok_bot','muse')`))),
+  ]);
+  return new Set([...holds, ...muse, ...dot, ...claimed].map(row => row.agentId));
+}

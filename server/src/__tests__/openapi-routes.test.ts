@@ -58,6 +58,7 @@ const apiPrefixes: Record<string, string> = {
   "connection-event-wake.ts": "/",
   "ephemeral-enrollment.ts": "/api",
   "costs.ts": "/api",
+  "team-chat.ts": "/api",
   "dashboard.ts": "/api",
   "dot-runner.ts": "/api",
   "muse.ts": "/api",
@@ -1310,6 +1311,14 @@ describe("openapi routes", () => {
     expect(
       spec.paths["/api/chat-webhooks/{publicId}/{provider}"],
     ).toBeUndefined();
+  });
+
+  it("documents Team Chat as signed-in session only", () => {
+    const {spec} = loadSpecRoutes();
+    for (const [path, method] of [["/api/companies/{companyId}/team-chat/contacts", "get"], ["/api/companies/{companyId}/team-chat/rooms/{roomId}/messages", "post"]] as const) {
+      expect(spec.paths[path][method].security).toEqual([{BoardSessionAuth: []}]);
+      expect(spec.paths[path][method]["x-paperclip-authorization"]).toEqual({actor: "board", sessionBound: true});
+    }
   });
 
   it("documents session-bound voice authority without durable credentials", () => {

@@ -23,6 +23,7 @@ import { notifyChatRunMilestones } from "../chat-run-milestone-notifications.js"
 import { onboardingFirstTaskCompletionAllowed } from "../onboarding-first-task-admission.js";
 import { notifyExecutionRunWork } from "../execution-control-notifications.js";
 import { reconcileMuseNativeTerminalRun } from "./muse-terminal-reconciliation.js";
+import { reconcileDotNativeTerminalRun } from "./dot-terminal-reconciliation.js";
 import { assertNativeCaseHandoffResult } from "./native-case-handoff.js";
 import { scheduledIssueMonitorWait } from "../issue-monitors.js";
 import { hasPublishedGitHubReview, readInheritedGitHubReviewWait } from "../chat-channels/github/review-wait.js";
@@ -1579,7 +1580,10 @@ export async function finalizeNativeRun(input: {
             )
           )) end`,
       }).from(heartbeatRuns).where(eq(heartbeatRuns.id, admittedRun.id));
-      if (projectedRun) await reconcileMuseNativeTerminalRun(input.db, projectedRun);
+      if (projectedRun) {
+        await reconcileMuseNativeTerminalRun(input.db, projectedRun);
+        await reconcileDotNativeTerminalRun(input.db, projectedRun);
+      }
     }
     return coordinator;
   }
@@ -2248,7 +2252,10 @@ export async function finalizeNativeRun(input: {
         });
       }
       if (finalizationPhase === "committed" && !input.skipNativeRecoveryNotices) await resolveCommittedNativeRecoveryNotices(input.db, { companyId: run.companyId, runId: run.id, issueId: coordinator.issueId });
-      if (input.projectRunStatus && updatedRun && !input.skipExternalAgentSettlement) await reconcileMuseNativeTerminalRun(input.db, updatedRun);
+      if (input.projectRunStatus && updatedRun && !input.skipExternalAgentSettlement) {
+        await reconcileMuseNativeTerminalRun(input.db, updatedRun);
+        await reconcileDotNativeTerminalRun(input.db, updatedRun);
+      }
       return {
         ...coordinator,
         phase: finalizationPhase,

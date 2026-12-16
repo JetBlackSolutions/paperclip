@@ -67,6 +67,11 @@ import {
   // Agent
   submitAgentCommentarySchema,
   sendChatMessageSchema,
+  createTeamDmSchema,
+  sendTeamChatMessageSchema,
+  teamChatPageSchema,
+  createTeamChatRoomSchema,
+  teamChatRoomMemberSchema,
   markIssueReadSchema,
   agentCommentaryQuerySchema,
   AGENT_PALETTE_IDS,
@@ -1722,6 +1727,7 @@ const INSTANCE_ADMIN_OPERATIONS = new Set([
 ]);
 
 const CREATED_OPERATIONS = new Set([
+  "POST /api/companies/{companyId}/team-chat/rooms",
   "POST /api/companies/{companyId}/agent-setup-progress",
   "POST /api/adapters/install",
   "POST /api/companies/{companyId}/agent-hires",
@@ -1797,9 +1803,11 @@ function operationKey(method: string, path: string) {
 }
 
 function isVoiceSessionOperation(path: string) { return /^\/api\/companies\/\{companyId\}\/voice-(sessions|callbacks|phone|history)(?:\/|$)/.test(path); }
+// Team Chat needs a signed-in person; agents and board API keys get 403.
+function isTeamChatOperation(path: string) { return path.startsWith("/api/companies/{companyId}/team-chat/"); }
 
 function isBoardOnlyOperation(method: string, path: string) {
-  if (isVoiceSessionOperation(path)) return true;
+  if (isVoiceSessionOperation(path) || isTeamChatOperation(path)) return true;
   const key = operationKey(method, path);
   if (BOARD_ONLY_OPERATIONS.has(key)) return true;
   return BOARD_ONLY_PREFIXES.some((prefix) => path.startsWith(prefix));
@@ -1937,7 +1945,7 @@ function applyDocumentFixups(document: any): any {
                 ? { actor: "board_or_agent" }
                 : { actor: "public" };
 
-      if (isVoiceSessionOperation(path)) {
+      if (isVoiceSessionOperation(path) || isTeamChatOperation(path)) {
         operation.security = [{[BOARD_SESSION_AUTH_SCHEME]: []}];
         operation["x-paperclip-authorization"] = {actor: "board", sessionBound: true};
       }
@@ -6368,6 +6376,100 @@ registry.registerPath({
     body: jsonBody(addApprovalCommentSchema),
   },
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized },
+});
+
+// ─── Team Chat ───────────────────────────────────────────────────────────────
+
+const teamChatParams = z.object({ companyId: z.string() });
+const teamChatRoomParams = z.object({ companyId: z.string(), roomId: z.string().uuid() });
+const teamChatAccess = "Needs a signed-in person with an active company membership. Agents, board API keys and instance-admin status without room membership get 403 or 404.";
+
+registry.registerPath({
+  method: "get", path: "/api/companies/{companyId}/team-chat/contacts", tags: ["team-chat"],
+  summary: "List people the caller can message",
+  description: `${teamChatAccess} Lists the other active, signed-in members of the company.`,
+  request: { params: teamChatParams },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
+});
+
+registry.registerPath({
+  method: "get", path: "/api/companies/{companyId}/team-chat/rooms", tags: ["team-chat"],
+  summary: "List the caller's conversations",
+  description: `${teamChatAccess} Returns only rooms the caller is in, newest activity first.`,
+  request: { params: teamChatParams },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
+});
+
+registry.registerPath({
+  method: "post", path: "/api/companies/{companyId}/team-chat/dms", tags: ["team-chat"],
+  summary: "Open or reuse a direct message",
+  description: `${teamChatAccess} Returns the one DM between the two people, creating it if needed. Viewers get 403.`,
+  request: { params: teamChatParams, body: jsonBody(createTeamDmSchema) },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "get", path: "/api/companies/{companyId}/team-chat/rooms/{roomId}/messages", tags: ["team-chat"],
+  summary: "Read a page of messages",
+  description: `${teamChatAccess} Only participants can read. Pass before to page back from a message in the same room.`,
+  request: { params: teamChatRoomParams, query: teamChatPageSchema },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post", path: "/api/companies/{companyId}/team-chat/rooms/{roomId}/messages", tags: ["team-chat"],
+  summary: "Send a message",
+  description: `${teamChatAccess} Only participants can send; viewers get 403. A retry with the same clientId and body returns the original message; a changed body returns 409. Message text is never written to logs or the activity log.`,
+  request: { params: teamChatRoomParams, body: jsonBody(sendTeamChatMessageSchema) },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+
+registry.registerPath({
+  method: "post", path: "/api/companies/{companyId}/team-chat/rooms", tags: ["team-chat"],
+  summary: "Create a group or channel",
+  description: `${teamChatAccess} Creates an invite-only group (at least two other active members) or a private or company channel with a unique name. Viewers get 403; a taken channel name returns 409.`,
+  request: { params: teamChatParams, body: jsonBody(createTeamChatRoomSchema) },
+  responses: { 201: { ...r.ok(), description: "Room created" }, 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+
+registry.registerPath({
+  method: "get", path: "/api/companies/{companyId}/team-chat/channels", tags: ["team-chat"],
+  summary: "Browse company channels",
+  description: `${teamChatAccess} Lists company-visible channels the caller has not joined. Private channels and groups are never listed.`,
+  request: { params: teamChatParams },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
+});
+
+registry.registerPath({
+  method: "post", path: "/api/companies/{companyId}/team-chat/rooms/{roomId}/join", tags: ["team-chat"],
+  summary: "Join a company channel",
+  description: `${teamChatAccess} Only company-visible channels can be joined; groups, DMs and private channels return 404. Viewers get 403.`,
+  request: { params: teamChatRoomParams },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "get", path: "/api/companies/{companyId}/team-chat/rooms/{roomId}/members", tags: ["team-chat"],
+  summary: "List a group or channel's members",
+  description: `${teamChatAccess} Only participants can read the list. Also says whether the caller can manage or leave the room.`,
+  request: { params: teamChatRoomParams },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post", path: "/api/companies/{companyId}/team-chat/rooms/{roomId}/members", tags: ["team-chat"],
+  summary: "Add a member to a group or channel",
+  description: `${teamChatAccess} The room creator, or a company owner or admin in the room, can add an active company member.`,
+  request: { params: teamChatRoomParams, body: jsonBody(teamChatRoomMemberSchema) },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "delete", path: "/api/companies/{companyId}/team-chat/rooms/{roomId}/members/{targetUserId}", tags: ["team-chat"],
+  summary: "Remove a member or leave a room",
+  description: `${teamChatAccess} Anyone can leave. A manager can remove others. A room left empty is deleted with its messages.`,
+  request: { params: z.object({ companyId: z.string(), roomId: z.string().uuid(), targetUserId: z.string() }) },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
 });
 
 // ─── Agent feedback ──────────────────────────────────────────────────────────

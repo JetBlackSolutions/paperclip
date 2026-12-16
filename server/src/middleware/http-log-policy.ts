@@ -48,6 +48,7 @@ export type SecretSensitiveRouteFamily =
   | "muse"
   | "mcp_files"
   | "agent_commentary"
+  | "team_chat"
   | "agent_observability"
   | "mcp_runner"
   | "agent_avatar"
@@ -73,6 +74,13 @@ export function isPrivateAgentCommentaryHttpRequest(url: string | undefined): bo
   // Express routes are case-insensitive and also accept absolute-form URLs.
   const pathname = normalizePath(url).replace(/^https?:\/\/[^/]*/i, "");
   return /^\/api\/companies\/[^/]+\/agent-commentary(?:\/|$)/i.test(pathname);
+}
+
+/** Private person-to-person messages must never be copied into HTTP diagnostics. */
+export function isPrivateTeamChatHttpRequest(url: string | undefined): boolean {
+  if (!url) return false;
+  const pathname = normalizePath(url).replace(/^https?:\/\/[^/]*/i, "");
+  return /^\/api\/companies\/[^/]+\/team-chat(?:\/|$)/i.test(pathname);
 }
 
 const TOOL_CALL_HTTP_PATHS = [
@@ -177,6 +185,7 @@ export function secretSensitiveRouteFamily(
   if (isPrivateDotPrincipalHttpRequest(url)) return "mcp_runner";
   if (url && normalizePath(url).startsWith("/mcp/files/")) return "mcp_files";
   if (isPrivateAgentCommentaryHttpRequest(url)) return "agent_commentary";
+  if (isPrivateTeamChatHttpRequest(url)) return "team_chat";
   // Custom OTLP header values are arbitrary credentials, including on rejected
   // methods or malformed subpaths. Named-field redaction cannot identify them.
   if (isPrivateAgentObservabilityHttpRequest(url)) return "agent_observability";

@@ -38,6 +38,7 @@ import { queryKeys } from "../lib/queryKeys";
 import { useAttentionBadge } from "../hooks/useAttentionViews";
 import { useInboxBadge } from "../hooks/useInboxBadge";
 import { useResponsibilitiesEnabled } from "../hooks/useResponsibilitiesEnabled";
+import { useResolvedViewerId } from "../hooks/useResolvedViewerId";
 import { usePublishSharedQueryData, useSharedPollingQuery } from "../hooks/useSharedPolling";
 import { PluginSlotOutlet } from "@/plugins/slots";
 import { PluginLauncherOutlet } from "@/plugins/launchers";
@@ -45,6 +46,7 @@ import { SidebarCompanyMenu } from "./SidebarCompanyMenu.production";
 
 export function Sidebar() {
   const { openNewIssue } = useDialogActions();
+  const { userId: viewerId } = useResolvedViewerId();
   // Every labeled section is collapsible (session-scoped, default open) —
   // one policy across static nav groups and the data-driven sections.
   const [workOpen, setWorkOpen] = useState(true);
@@ -137,6 +139,7 @@ export function Sidebar() {
             <span className="truncate">New Task</span>
           </button>
           <SidebarNavItem to="/search" label="Search" icon={Search} />
+          {viewerId && viewerId !== "local-board" ? <SidebarNavItem to="/team-chat" label="Team Chat" icon={MessagesSquare} /> : null}
           {responsibilitiesHome ? (
             <>
               <SidebarNavItem to="/responsibilities" label="Dashboard" icon={Compass} />

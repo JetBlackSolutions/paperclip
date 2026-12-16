@@ -204,10 +204,13 @@ function createBroker(db: Db) {
         binding.revokedAt !== null || binding.status !== "ready" ||
         binding.generation !== assignment.bindingGeneration || !await hasRunExecutionAuthority(db, assignment);
     },
-    async reconcileTerminalAssignments(companyId: string, agentId: string, bindingId: string) {
+    async reconcileTerminalAssignments(companyId: string, agentId: string, bindingId: string,
+      options?: { excludeSucceeded?: boolean }) {
       // A controller can fail before reconnecting to the Runner. Its terminal
       // run already denies tools, but the mailbox must also retire that offer.
       // This is an authority fence, never evidence that OpenAI stopped work.
+      // A succeeded run's finish receipt settles after the run is terminal, so
+      // callers that run right after projection exclude succeeded runs.
       return db.transaction(async tx => {
         const [binding] = await tx.select().from(bindings).where(and(
           eq(bindings.id, bindingId),
@@ -219,7 +222,9 @@ function createBroker(db: Db) {
           .where(and(eq(assignments.companyId, companyId), eq(assignments.agentId, agentId),
             eq(assignments.bindingId, binding.id), eq(assignments.bindingGeneration, binding.generation),
             inArray(assignments.status, ["offered", "accepted"]),
-            inArray(heartbeatRuns.status, ["succeeded", "failed", "cancelled", "timed_out"])));
+            inArray(heartbeatRuns.status, options?.excludeSucceeded
+              ? ["interrupted", "failed", "cancelled", "timed_out"]
+              : ["succeeded", "interrupted", "failed", "cancelled", "timed_out"])));
         for (const { assignment } of terminal) {
           await tx.update(assignments).set({ status: "fenced" }).where(eq(assignments.id, assignment.id));
           if (binding.providerKind === "grok_bot") await tx.update(grokBotRoutines).set({ recoveryRequiredAt: new Date(), recoveryReason: "work_session", updatedAt: new Date() }).where(eq(grokBotRoutines.bindingId, binding.id));
@@ -466,7 +471,7 @@ function createBroker(db: Db) {
         const [run] = row.runId ? await db.select({ status: heartbeatRuns.status }).from(heartbeatRuns).where(and(
           eq(heartbeatRuns.id, row.runId), eq(heartbeatRuns.companyId, b.companyId), eq(heartbeatRuns.agentId, b.agentId),
         )).limit(1) : [];
-        if (run && ["failed", "cancelled", "timed_out"].includes(run.status)) {
+        if (run && ["interrupted", "failed", "cancelled", "timed_out"].includes(run.status)) {
           return { status: "admission_failed", runId: row.runId, admissionStatus: run.status,
             message: "The previous admission ended without an active assignment. Stop waiting for its mailbox event. Inspect the task's run and use normal task recovery after resolving the failure. This request ID retains its original receipt." };
         }

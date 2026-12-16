@@ -7,6 +7,12 @@ import {
 } from "./company-routes";
 
 describe("company routes", () => {
+  it("keeps Team Chat inside the selected company", () => {
+    expect(isBoardPathWithoutPrefix("/team-chat")).toBe(true);
+    expect(applyCompanyPrefix("/team-chat", "PAP")).toBe("/PAP/team-chat");
+    expect(toCompanyRelativePath("/PAP/team-chat")).toBe("/team-chat");
+  });
+
   it("keeps public Dot consent outside company-prefixed routes", () => {
     const path = `/dot-connect/pcmcp_request_${"a".repeat(43)}`;
     expect(extractCompanyPrefixFromPath(path)).toBeNull();
