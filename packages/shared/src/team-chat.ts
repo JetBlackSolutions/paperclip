@@ -1,7 +1,10 @@
 import { z } from "zod";
 
 export const teamChatUserIdSchema = z.string().trim().min(1).max(255);
-export const createTeamDmSchema = z.object({ recipientUserId: teamChatUserIdSchema }).strict();
+export const createTeamDmSchema = z.union([
+  z.object({ recipientUserId: teamChatUserIdSchema }).strict(),
+  z.object({ recipientUserIds: z.array(teamChatUserIdSchema).min(1).max(50) }).strict(),
+]);
 export const sendTeamChatMessageSchema = z.object({
   body: z.string().trim().min(1).max(10_000),
   clientId: z.uuid(),

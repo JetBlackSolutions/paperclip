@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, lt, ne, or } from "drizzle-orm";
 import { authUsers, companyMemberships, teamChatMembers, teamChatMessages, teamChatRooms, type Db } from "@paperclipai/db";
 import type { NewTeamChatRoom, TeamChatContact, TeamChatMessage, TeamChatPage, TeamChatRoom, TeamChatRoomMembers } from "@paperclipai/shared";
@@ -6,10 +7,19 @@ import { logActivity, publishActivity, type ActivityPublication } from "./activi
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 const PAGE_SIZE = 50;
+const MAX_DM_RECIPIENTS = 50;
+
+function exactDmKey(participants: string[]) {
+  const canonical = JSON.stringify([...participants].sort());
+  // Preserve previously stored one-to-one keys. A bounded digest for larger
+  // sets stays below PostgreSQL's unique-index key size limit.
+  return participants.length === 2 ? canonical : `multi:v1:${createHash("sha256").update(canonical).digest("hex")}`;
+}
+
 
 /** Call in the transaction that ends a person's active company membership.
  * They leave the company's groups and channels, so reactivation does not return
- * a room's history or keep them in it unseen. A DM keeps both participants.
+ * a room's history or keep them in it unseen. A DM keeps its fixed participant set.
  * A room nobody is left in is deleted, as when its last member leaves.
  */
 export async function leaveTeamChatRoomsOnDeparture(tx: Transaction, companyId: string, userId: string) {
@@ -114,27 +124,39 @@ export function teamChatService(db: Db) {
         const dmIds = rows.filter((room) => room.kind === "dm").map((room) => room.id);
         const peers = dmIds.length ? await tx.select({ roomId: teamChatMembers.roomId, name: authUsers.name })
           .from(teamChatMembers).leftJoin(authUsers, eq(authUsers.id, teamChatMembers.userId))
-          .innerJoin(teamChatRooms, and(eq(teamChatRooms.companyId, teamChatMembers.companyId), eq(teamChatRooms.id, teamChatMembers.roomId)))
           .where(and(eq(teamChatMembers.companyId, companyId), ne(teamChatMembers.userId, userId),
-            inArray(teamChatMembers.roomId, dmIds))) : [];
-        const names = new Map(peers.map((peer) => [peer.roomId, peer.name]));
+            inArray(teamChatMembers.roomId, dmIds)))
+          .orderBy(asc(authUsers.name), asc(teamChatMembers.userId)) : [];
+        const namesByRoom = new Map<string, string[]>();
+        for (const peer of peers) {
+          const names = namesByRoom.get(peer.roomId) ?? [];
+          names.push(peer.name ?? "Former member");
+          namesByRoom.set(peer.roomId, names);
+        }
         return rows.map((row) => ({
           id: row.id, kind: row.kind, visibility: row.visibility ?? undefined, updatedAt: row.updatedAt.toISOString(),
-          name: row.kind === "dm" ? (names.get(row.id) ?? "Former member") : (row.name ?? "Conversation"),
+          name: row.kind === "dm" ? (namesByRoom.get(row.id)?.join(", ") || "Former member") : (row.name ?? "Conversation"),
         }));
       });
     },
 
-    openDm(companyId: string, userId: string, recipientUserId: string) {
-      if (userId === recipientUserId) throw badRequest("Choose another company member");
+    openDm(companyId: string, userId: string, recipientUserIds: readonly string[]) {
+      const others = [...new Set(recipientUserIds)].sort();
+      if (others.length < 1 || others.length > MAX_DM_RECIPIENTS ||
+        others.length !== recipientUserIds.length || others.includes(userId)) {
+        throw badRequest("Choose 1 to 50 distinct other company members");
+      }
       return withAudit(async (tx, publications) => {
         await activeUser(tx, companyId, userId, true);
-        // The directory and the server use the same membership rule.
-        const [recipient] = await tx.select({ id: authUsers.id }).from(authUsers)
+        // Validate every recipient under the same membership lock as other
+        // conversations. No partial room is created when a recipient is unavailable.
+        const recipients = await tx.select({ id: authUsers.id }).from(authUsers)
           .innerJoin(companyMemberships, eq(companyMemberships.principalId, authUsers.id))
-          .where(and(activeMembership(companyId), eq(authUsers.id, recipientUserId))).for("share");
-        if (!recipient) throw notFound("Company member not found");
-        const dmKey = JSON.stringify([userId, recipientUserId].sort());
+          .where(and(activeMembership(companyId), inArray(authUsers.id, others)))
+          .orderBy(asc(authUsers.id)).for("share");
+        if (recipients.length !== others.length) throw notFound("A selected company member is unavailable");
+        const participants = [userId, ...others];
+        const dmKey = exactDmKey(participants);
         const [created] = await tx.insert(teamChatRooms).values({ companyId, kind: "dm", dmKey })
           .onConflictDoNothing({ target: [teamChatRooms.companyId, teamChatRooms.dmKey] })
           .returning({ id: teamChatRooms.id });
@@ -144,7 +166,7 @@ export function teamChatService(db: Db) {
           if (!existing) throw conflict("Conversation changed; try again");
           return existing;
         }
-        await tx.insert(teamChatMembers).values([userId, recipientUserId].map((memberId) => ({
+        await tx.insert(teamChatMembers).values(participants.map((memberId) => ({
           companyId, roomId: created.id, userId: memberId,
         })));
         await audit(tx, publications, companyId, userId, "team_chat.created", created.id);

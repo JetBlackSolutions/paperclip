@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { PEOPLE_CHAT_PATH } from "@/lib/company-routes";
 import type { Agent } from "@paperclipai/shared";
 import { AgentConversationSidebar } from "./AgentConversationSidebar";
 import { queryViewKind } from "./QueryView";
@@ -28,7 +29,7 @@ export function AgentConversationsSidebar({ compact = false, mobileSwitcher = fa
   const memberships = useResourceMemberships(companyId);
   const { isMobile, setSidebarOpen } = useSidebar();
   const { pathname } = useLocation();
-  const activeRef = pathname.split("/chats/")[1]?.split("/")[0];
+  const activeRef = pathname.replace(/\/$/, "").endsWith(PEOPLE_CHAT_PATH) ? undefined : pathname.split("/chats/")[1]?.split("/")[0];
   const roster = agents.data ?? EMPTY_AGENTS;
   const missingIds = useMemo(() => {
     if (!agents.isSuccess) return [];

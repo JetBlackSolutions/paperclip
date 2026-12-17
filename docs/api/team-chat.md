@@ -1,8 +1,8 @@
 # Team Chat
 
-Team Chat is a board UI for communication between real signed-in people in the
-same company. It is separate from Agent Chat and Conference Room: there are no
-tasks, agent wake-ups, model calls, external messages, or Slack imports.
+People can use direct messages and channels under Work → Chat. These endpoints
+are for signed-in people in the same company. They do not create tasks, wake
+agents, call models, send external messages, or import Slack data.
 
 All endpoints are under `/api/companies/:companyId/team-chat`. They need a human
 session and a current active membership. API keys and agent actors cannot call
@@ -12,7 +12,11 @@ one. Instance-admin status does not bypass conversation membership.
 - `GET /contacts` returns active people in the company other than the requester
   (name and account ID, not email).
 - `GET /rooms` lists conversations in which the caller participates.
-- `POST /dms` with `recipientUserId` opens or reuses a private one-to-one DM.
+- `POST /dms` with `recipientUserIds` opens or reuses a private DM with one to 50
+  distinct other active company members. The same exact participants reopen the
+  same DM regardless of order or which participant opens it. Use a different
+  recipient list to start a separate DM without sharing the old history. The
+  legacy `recipientUserId` field still opens the same one-to-one room.
 - `GET /rooms/:roomId/messages?before=:messageId` returns up to 50 messages,
   oldest to newest within that page, and the cursor for the preceding page.
 - `POST /rooms/:roomId/messages` takes plain text `body` (1 to 10,000 characters
@@ -25,9 +29,9 @@ author, mutation and record ID, not the contact list, title or conversation
 text. The UI checks for updates while open; this version has no push
 notifications, attachments, search, export, or Slack cutover behavior.
 
-## Groups and channels
+## Channels and existing named groups
 
-- `POST /rooms`: create an invite-only group with `kind: "group"`, a name,
+- `POST /rooms`: create an invite-only group (legacy callers) with `kind: "group"`, a name,
   and at least two other active `memberUserIds`; or a named channel with
   `kind: "channel"`, a unique slug, `visibility: "private" | "company"`,
   and optional `memberUserIds`.
@@ -43,7 +47,7 @@ notifications, attachments, search, export, or Slack cutover behavior.
   When the last person leaves, the room and its messages are deleted and its
   channel name can be used again. A person who is removed from or suspended in
   the company leaves all its groups and channels at that moment, and
-  reactivation does not restore them. Their DMs keep both participants. Creating a channel with a name that a
+  reactivation does not restore them. Their DMs keep their fixed participant set. Creating a channel with a name that a
   private channel uses returns 409, so a name collision reveals that the name
   is taken. Ownership transfer, archiving and permanent channel membership
   bans are not included. Do not use company-wide visibility for restricted material.

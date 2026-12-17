@@ -10,7 +10,7 @@ import { ChatSetupSidebarProvider } from "@/context/ChatSetupSidebarContext";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowLeft } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { Outlet, useLocation, useNavigate, useNavigationType, useParams } from "@/lib/router";
+import { Link, Outlet, useLocation, useNavigate, useNavigationType, useParams } from "@/lib/router";
 import { Sidebar } from "./Sidebar";
 import { CompanySettingsSidebar } from "./CompanySettingsSidebar";
 import { CompanySettingsNav } from "./access/CompanySettingsNav";
@@ -32,6 +32,9 @@ import { DevRestartBanner } from "./DevRestartBanner";
 import { StandaloneBrowserControls } from "./StandaloneBrowserControls";
 import { RouteErrorBoundary } from "./RouteErrorBoundary";
 import { AgentConversationsSidebar } from "./AgentConversationsSidebar";
+import { PEOPLE_CHAT_PATH } from "@/lib/company-routes";
+import { usePeopleChatAvailable } from "@/hooks/usePeopleChatAvailable";
+import { TeamChatRail } from "@/pages/TeamChat";
 import { useAgentChatEnabled } from "../hooks/useAgentChatEnabled";
 import { SidebarShell } from "./SidebarShell";
 import { SecondarySidebar } from "./SecondarySidebar";
@@ -132,8 +135,12 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
     if (coordinatorWorkspaceEnabled) setPanelVisible(false);
   }, [coordinatorWorkspaceEnabled, location.pathname, setPanelVisible]);
   const { enabled: agentChatEnabled } = useAgentChatEnabled();
-  const isAgentChatRoute = agentChatEnabled && companyPathSegments[0]?.toLowerCase() === "chats";
-  const desktopAgentChat = !isMobile && isAgentChatRoute;
+  const isChatRoute = companyPathSegments[0]?.toLowerCase() === "chats";
+  const isPeopleChat = `/${companyPathSegments.join("/")}`.toLowerCase() === PEOPLE_CHAT_PATH;
+  const isAgentChatRoute = agentChatEnabled && isChatRoute && !isPeopleChat;
+  const peopleChatAvailable = usePeopleChatAvailable();
+  const showChatRail = isChatRoute && (agentChatEnabled || peopleChatAvailable);
+  const desktopAgentChat = !isMobile && showChatRail;
   const measureChatSpace = desktopAgentChat && panelVisible && panelContent != null && panelShowsArtifact;
   const chatAreaRef = useRef<HTMLDivElement>(null);
   const [chatListTooWide, setChatListTooWide] = useState(false);
@@ -233,7 +240,12 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
       />
     )
   ) : null;
-  const secondarySidebar = isAgentChatRoute ? <AgentConversationsSidebar /> : shellRoute.builtInContextualSurface === "agent" && agentId ? (
+  const secondarySidebar = showChatRail ? (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      {peopleChatAvailable && <div className="max-h-1/2 shrink-0 overflow-y-auto"><TeamChatRail /></div>}
+      {agentChatEnabled && <div className="min-h-0 flex-1"><AgentConversationsSidebar /></div>}
+    </div>
+  ) : shellRoute.builtInContextualSurface === "agent" && agentId ? (
     <AgentContextualSidebar agentRef={agentId} />
   ) : sharedSecondarySidebar;
   const hasSecondarySidebar = secondarySidebar != null;
@@ -576,7 +588,7 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
           </SidebarShell>
         ) : null}
 
-        {!isMobile && !isAgentChatRoute && ((showsAdjacentSecondarySidebar && !keepsPrimarySidebar) || (designSandbox && replacesPrimarySidebar)) ? (
+        {!isMobile && !showChatRail && ((showsAdjacentSecondarySidebar && !keepsPrimarySidebar) || (designSandbox && replacesPrimarySidebar)) ? (
           <SecondarySidebar className="w-60 shrink-0">
             {secondarySidebar}
           </SecondarySidebar>
@@ -591,7 +603,15 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
             )}
           >
             <StandaloneBrowserControls mobile={isMobile} />
-            <BreadcrumbBar showPropertiesToggle={isAgentChatRoute} toolbarAction={chatListCollapsed ? <AgentConversationsSidebar compact /> : undefined} />
+            <BreadcrumbBar showPropertiesToggle={showChatRail} toolbarAction={chatListCollapsed ? (
+              <div className="flex items-center gap-2">
+                {peopleChatAvailable && !isPeopleChat && <Link to={PEOPLE_CHAT_PATH} className="text-sm">People</Link>}
+                {agentChatEnabled && <AgentConversationsSidebar compact />}
+              </div>
+            ) : undefined} />
+            {isAgentChatRoute && isMobile && peopleChatAvailable && (
+              <Link to={PEOPLE_CHAT_PATH} className="block border-b border-border px-4 py-2 text-sm">People and channels</Link>
+            )}
             {mobileContextualNav}
           </div>
           <div className={cn(
@@ -599,7 +619,7 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
             isMobile ? "block" : "flex flex-1 min-h-0",
             !isMobile && useStreamlinedTaskDetailShell && "streamlined-task-detail-surface",
           )}>
-            {!isMobile && keepsPrimarySidebar && !isAgentChatRoute ? (
+            {!isMobile && keepsPrimarySidebar && !showChatRail ? (
               <SecondarySidebar className="w-60 shrink-0 bg-background">
                 {secondarySidebar}
               </SecondarySidebar>
