@@ -110,9 +110,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with: { node-version: 24, package-manager-cache: false }
+        with:
+          node-version: 24
+          package-manager-cache: false
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
-        with: { version: 9.15.4 }
+        with:
+          version: 9.15.4
       - uses: ./.github/actions/setup-ci-dependencies
       - run: pnpm --filter @paperclipai/paperclip-runner check:static
 
@@ -124,9 +127,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with: { node-version: 24, package-manager-cache: false }
+        with:
+          node-version: 24
+          package-manager-cache: false
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
-        with: { version: 9.15.4 }
+        with:
+          version: 9.15.4
+      - name: Install pinned Rust toolchain
+        working-directory: packages/paperclip-runner
+        run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt
       - uses: ./.github/actions/setup-ci-dependencies
       - run: pnpm --filter @paperclipai/paperclip-runner check:runner
 
@@ -142,9 +151,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with: { node-version: 24, package-manager-cache: false }
+        with:
+          node-version: 24
+          package-manager-cache: false
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
-        with: { version: 9.15.4 }
+        with:
+          version: 9.15.4
       - uses: ./.github/actions/setup-ci-dependencies
       - run: pnpm --filter @paperclipai/paperclip-runner test:typescript:vitest --package-lane=${{ matrix.lane }}
 
@@ -160,9 +172,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with: { node-version: 24, package-manager-cache: false }
+        with:
+          node-version: 24
+          package-manager-cache: false
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
-        with: { version: 9.15.4 }
+        with:
+          version: 9.15.4
       - uses: ./.github/actions/setup-ci-dependencies
       - run: pnpm --filter @paperclipai/paperclip-runner test:typescript:vitest --native-server=${{ matrix.lane }}
 
@@ -174,9 +189,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with: { node-version: 24, package-manager-cache: false }
+        with:
+          node-version: 24
+          package-manager-cache: false
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
-        with: { version: 9.15.4 }
+        with:
+          version: 9.15.4
       - uses: ./.github/actions/setup-ci-dependencies
       - run: pnpm test:run:serialized
 
@@ -192,9 +210,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with: { node-version: 24, package-manager-cache: false }
+        with:
+          node-version: 24
+          package-manager-cache: false
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
-        with: { version: 9.15.4 }
+        with:
+          version: 9.15.4
       - uses: ./.github/actions/setup-ci-dependencies
       - name: Run support suite shard
         run: node tests/runner-e2e/run-unit.mjs --shard-index ${{ matrix.shard }} --shard-count 2
