@@ -605,7 +605,7 @@
     "scripts/ensure-plugin-build-deps.mjs": "356e0e0f80e50890067027da3003485cf5d2ccbe",
     "tsconfig.base.json": "2d0e41f723add0c678936eb9ae1c60eab710f8e0",
     "tsconfig.json": "994ee490fb97be7cc0954f4dfd88cf0723290e6c",
-    "packages/shared/src/team-chat.ts": "8d076e1006adf9c56a6fa01939266eaa214f0d7a",
+    "packages/shared/src/team-chat.ts": "116e44fdffe85a1bfb0ce129dd55d52ccdf02e10",
     "packages/shared/src/tool-outcome-confirmations.ts": "e71b83fab0e5ec969cb6b1bb483494d82622c809"
   },
   "lockSha256": "d44e2238d0db22352b3fc884c409a47cd769b83ecec2ac5288ac1bc9ddea5eb3",
