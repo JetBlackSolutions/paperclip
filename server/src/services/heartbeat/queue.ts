@@ -267,6 +267,10 @@ export interface HeartbeatQueueDependencies extends Pick<HeartbeatRetryDependenc
   /** Before a dispatch pass, refresh admission inputs that have gone stale; null when current. */
   refreshRunAdmission?: () => Promise<void> | null;
   canStartNewExternalBotWork: (agent: typeof agents.$inferSelect) => Promise<boolean>;
+  /** True when the external bot connection is ready; busy-but-connected still returns true. */
+  externalBotConnectionReady: (agent: typeof agents.$inferSelect) => Promise<boolean>;
+  /** Why an external bot connection cannot take new work; null when connected or only busy. */
+  externalBotConnectionUnreadyReason?: (agent: typeof agents.$inferSelect) => Promise<string | null>;
   /** Why an external bot cannot take new work now, in words for the person; null when it can or the reason is unknown. */
   externalBotNewWorkBlockReason?: (agent: typeof agents.$inferSelect) => Promise<string | null>;
   executeRun: (runId: string) => Promise<void>;
@@ -462,10 +466,16 @@ export async function notifyOtherAgentsQueuedOnSettledIssue(db: Db, run: Pick<ty
   return true;
 }
 
-/** How long new work waits for an external bot (Grok Bot) that is not ready before the run is ended with the reason. */
-export const EXTERNAL_BOT_START_WAIT_MS = 30 * 60_000;
-/** The key under which a queued run's result records when it began waiting on an external bot. */
-export const EXTERNAL_AGENT_WAIT_KEY = "externalAgentWaitStartedAt";
+export {
+  EXTERNAL_AGENT_WAIT_KEY,
+  EXTERNAL_BOT_START_WAIT_MS,
+  readExternalAgentWaitStartedAtMs,
+} from "./external-bot-unready-wait.js";
+import {
+  EXTERNAL_AGENT_WAIT_KEY,
+  EXTERNAL_BOT_START_WAIT_MS,
+  readExternalAgentWaitStartedAtMs,
+} from "./external-bot-unready-wait.js";
 
 export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDependencies) {
   const {
@@ -503,6 +513,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     listCompanyAgentOrgRows,
     executeRun,
     canStartNewExternalBotWork,
+    externalBotConnectionReady,
+    externalBotConnectionUnreadyReason,
     externalBotNewWorkBlockReason,
     activeRunExecutionPromises,
     activeWakeupPromises,
@@ -2500,16 +2512,20 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
    */
   async function startExternalAgentWait(runIds: string[]): Promise<Map<string, number>> {
     if (runIds.length === 0) return new Map();
-    await db.update(heartbeatRuns).set({
-      resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) || jsonb_build_object(${EXTERNAL_AGENT_WAIT_KEY}::text, now()::text)`,
-    }).where(and(inArray(heartbeatRuns.id, runIds), eq(heartbeatRuns.status, "queued"),
-      sql`not (coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) ? ${EXTERNAL_AGENT_WAIT_KEY}::text)`));
-    const rows = await db.select({ id: heartbeatRuns.id, at: sql<string | null>`${heartbeatRuns.resultJson}->>${EXTERNAL_AGENT_WAIT_KEY}::text` })
+    await db.transaction(async tx => {
+      await notifyDeliveryWork(tx, DELIVERY_QUEUES.agentTimers);
+      await tx.update(heartbeatRuns).set({
+        resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) || jsonb_build_object(
+          ${EXTERNAL_AGENT_WAIT_KEY}::text, to_jsonb(floor(extract(epoch from now()) * 1000)::bigint))`,
+      }).where(and(inArray(heartbeatRuns.id, runIds), eq(heartbeatRuns.status, "queued"),
+        sql`not (coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) ? ${EXTERNAL_AGENT_WAIT_KEY}::text)`));
+    });
+    const rows = await db.select({ id: heartbeatRuns.id, resultJson: heartbeatRuns.resultJson })
       .from(heartbeatRuns).where(inArray(heartbeatRuns.id, runIds));
     const starts = new Map<string, number>();
     for (const row of rows) {
-      const at = row.at ? Date.parse(row.at) : NaN;
-      if (Number.isFinite(at)) starts.set(row.id, at);
+      const at = readExternalAgentWaitStartedAtMs(row.resultJson);
+      if (at !== null) starts.set(row.id, at);
     }
     return starts;
   }
@@ -2648,7 +2664,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             .from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
           const agent = await getAgent(agentId);
           // The wait start stays on the run until it ends, so a failed end is retried on the next pass.
-          if (current?.status !== "queued" || current.startedAt || !agent || await canStartNewExternalBotWork(agent)) continue;
+          if (current?.status !== "queued" || current.startedAt || !agent || await externalBotConnectionReady(agent)) continue;
           await cancelRunInternal(
             runId,
             `Not started: the external agent was not ready to take new work for ${Math.round(EXTERNAL_BOT_START_WAIT_MS / 60_000)} minutes.`
@@ -2694,9 +2710,11 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       const queuedRuns = await listQueuedRunCandidates(agentId, cutoff);
       forgetSettledClaimBackoffs(agentId, queuedRuns);
       if (queuedRuns.length === 0) return [];
-      const externalBotReady = !queuedRuns.every(run => !run.startedAt) || await canStartNewExternalBotWork(agent);
-      if (externalBotReady && agent.adapterType === "paperclip_runner") await clearExternalAgentWait(queuedRuns.map(run => run.id));
-      if (!externalBotReady) {
+      const freshQueuedRunsOnly = queuedRuns.every(run => !run.startedAt);
+      const externalBotReady = !freshQueuedRunsOnly || await canStartNewExternalBotWork(agent);
+      const externalBotConnectionIsReady = !freshQueuedRunsOnly || await externalBotConnectionReady(agent);
+      if (externalBotConnectionIsReady && agent.adapterType === "paperclip_runner") await clearExternalAgentWait(queuedRuns.map(run => run.id));
+      if (!externalBotConnectionIsReady && freshQueuedRunsOnly) {
         // New work waits for the external bot's connection to be repaired, but not without
         // end: a run that nobody can start must not look like work in progress for hours.
         // The wait counts only while the bot is the run's sole blocker: a run still waiting
@@ -2713,7 +2731,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         const now = Date.now();
         const waitedOut = blockedByBot.filter(run => now - (waitStarts.get(run.id) ?? now) >= EXTERNAL_BOT_START_WAIT_MS);
         if (waitedOut.length > 0) {
-          const reason = await externalBotNewWorkBlockReason?.(agent).catch(() => null);
+          const reason = await externalBotConnectionUnreadyReason?.(agent).catch(() => null)
+            ?? await externalBotNewWorkBlockReason?.(agent).catch(() => null);
           externalBotWaitsOver.push(...waitedOut.map(run => ({ runId: run.id, reason: reason ?? null })));
         }
         return [];
