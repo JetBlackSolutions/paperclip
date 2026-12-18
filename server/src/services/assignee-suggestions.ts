@@ -21,14 +21,20 @@ const MAX_CRITERION_BYTES = 1000;
 const REQUEST_BYTE_BUDGET = 28_000;
 const MAX_ROUTINES_PER_CANDIDATE = 12;
 
-/** Cuts text to a byte length without splitting a character. */
-function truncateToBytes(text: string, maxBytes: number): string {
-  if (Buffer.byteLength(text) <= maxBytes) return text;
+/**
+ * The bytes text takes inside a JSON string, escapes included: the decision service
+ * measures the serialized request, where a quote or backslash takes two bytes.
+ */
+const jsonBytes = (text: string) => Buffer.byteLength(JSON.stringify(text)) - 2;
+
+/** Cuts text to a serialized byte length without splitting a character. */
+function truncateToJsonBytes(text: string, maxBytes: number): string {
+  if (jsonBytes(text) <= maxBytes) return text;
   const ellipsis = "…";
-  let size = Buffer.byteLength(ellipsis);
+  let size = jsonBytes(ellipsis);
   let kept = "";
   for (const character of text) {
-    size += Buffer.byteLength(character);
+    size += jsonBytes(character);
     if (size > maxBytes) break;
     kept += character;
   }
@@ -41,7 +47,7 @@ function describeCandidate(candidate: AssigneeCandidate, maxBytes: number): stri
   if (candidate.reportsToName) parts.push(`Reports to ${candidate.reportsToName}.`);
   const routines = (candidate.routineTitles ?? []).slice(0, MAX_ROUTINES_PER_CANDIDATE);
   if (routines.length) parts.push(`Runs these routines: ${routines.join("; ")}.`);
-  return truncateToBytes(parts.join(" ").replace(/\s+/g, " "), maxBytes);
+  return truncateToJsonBytes(parts.join(" ").replace(/\s+/g, " "), maxBytes);
 }
 
 /**
@@ -54,7 +60,7 @@ export function buildAssigneeDecision(text: string, candidates: readonly Assigne
   // The decision service accepts 32 KB in all, so the descriptions share what the request text leaves.
   const perCandidate = Math.min(
     MAX_CRITERION_BYTES,
-    Math.floor((REQUEST_BYTE_BUDGET - Buffer.byteLength(JSON.stringify(text))) / Math.max(1, candidates.length)),
+    Math.floor((REQUEST_BYTE_BUDGET - jsonBytes(text)) / Math.max(1, candidates.length)),
   );
   candidates.forEach((candidate, index) => {
     const key = `agent${index + 1}`;

@@ -175,6 +175,8 @@ describe("assignee suggestion in the new-task box", () => {
     await settle();
     expect(assignee()).toBe("agent:wp");
     await render("A different request that matches nobody either");
+    // No typing pause has passed: a task sent now must not go to the model's old choice.
+    expect(assignee()).toBe("agent:support");
     await settle();
     expect(assignee()).toBe("agent:support");
     expect(notice()).not.toContain("chosen by AI");

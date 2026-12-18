@@ -41,6 +41,16 @@ describe("assignee suggestion decision", () => {
     expect(question.criteria.agent1).toMatch(/^代理0\. 能力/);
   });
 
+  it("counts JSON escapes against the 32 KB limit", () => {
+    // Quotes and backslashes double in size once serialized.
+    const many = Array.from({ length: 19 }, (_, index) => ({
+      id: `id-${index}`, name: `Agent ${index}`, capabilities: '{"key":"value"},\\'.repeat(200),
+    }));
+    const { request } = buildAssigneeDecision("請".repeat(4000), many);
+    expect(decisionRequestSchema.safeParse(request).success).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(request))).toBeLessThanOrEqual(32_000);
+  });
+
   it("maps the model's choice back to the agent", () => {
     const { agentIdByKey } = buildAssigneeDecision("x", candidates);
     const result = (choice: string): DecisionResult =>
