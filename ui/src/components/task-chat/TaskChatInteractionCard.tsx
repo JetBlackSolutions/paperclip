@@ -1,5 +1,6 @@
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { onboardingWelcomeQuestionPayload, type IssueDocument } from "@paperclipai/shared";
+import type { IssueThreadInteraction } from "@/lib/issue-thread-interactions";
 import type { MentionOption } from "@/components/MarkdownEditor";
 import { IssueThreadInteractionCard } from "@/components/IssueThreadInteractionCard";
 import { RoutineSuggestionCard } from "@/components/RoutineSuggestionCard";
@@ -11,7 +12,7 @@ import { MarkdownBody } from "@/components/MarkdownBody";
 import { Button } from "@/components/ui/button";
 import { CircleHelp, ChevronRight } from "lucide-react";
 import { isOnboardingWelcomeChoice } from "@/lib/onboarding-chat";
-import { shouldHideInteractionCard } from "@/lib/issue-thread-interactions";
+import { isQuestionAddressedToAnotherUser, shouldHideInteractionCard } from "@/lib/issue-thread-interactions";
 import { TaskChatCompactInteractionCard } from "./TaskChatCompactInteractionCard";
 import { TaskChatPlanPreviewCard } from "./TaskChatPlanPreviewCard";
 import { markdownToPlainText } from "@/lib/markdown-plain-text";
@@ -35,6 +36,28 @@ export interface TaskChatInteractionCardProps extends InteractionCardProps {
   presentation?: "timeline" | "takeover";
   draftKey?: string;
   mentions?: MentionOption[];
+}
+
+function waitingForAddresseeTimelineRow(args: {
+  interaction: IssueThreadInteraction;
+  anchorId?: string;
+  currentUserId?: string | null;
+  userLabelMap?: ReadonlyMap<string, string> | null;
+  previewText: string;
+}): ReactNode | null {
+  const { interaction, anchorId, currentUserId, userLabelMap, previewText } = args;
+  const addresseeUserId = interaction.addresseeUserId;
+  if (!addresseeUserId || !isQuestionAddressedToAnotherUser(interaction, currentUserId)) return null;
+  const recipient = userLabelMap?.get(addresseeUserId) ?? "the addressed person";
+  return (
+    <div id={anchorId} data-interaction-id={interaction.id} className="flex w-full items-center gap-2 px-1 py-1.5 text-sm text-muted-foreground">
+      <CircleHelp aria-hidden className="h-3.5 w-3.5 shrink-0" />
+      <span className="min-w-0 flex-1">
+        <span className="block text-xs">Waiting for {recipient}</span>
+        <span className="block truncate">{previewText}</span>
+      </span>
+    </div>
+  );
 }
 
 /**
@@ -88,6 +111,14 @@ export function TaskChatInteractionCard({
   }
   if (presentation === "timeline" && showUnansweredQuestion && !shouldHideInteractionCard(interaction) && interaction.kind === "ask_user_questions" && interaction.status === "pending") {
     const prompt = interaction.payload.questionSet?.questions[0]?.prompt ?? interaction.payload.questions[0]?.prompt ?? interaction.title ?? "Question";
+    const waiting = waitingForAddresseeTimelineRow({
+      interaction,
+      anchorId,
+      currentUserId: cardProps.currentUserId,
+      userLabelMap: cardProps.userLabelMap,
+      previewText: markdownToPlainText(prompt),
+    });
+    if (waiting) return waiting;
     return (
       <button
         type="button"
@@ -108,6 +139,19 @@ export function TaskChatInteractionCard({
     const action = interaction.payload.toolAction;
     if (presentation === "takeover") {
       return <IssueThreadInteractionCard interaction={interaction} {...cardProps} />;
+    }
+    const toolPreview = markdownToPlainText(action.previewMarkdown.split(/\n\s*\n/)[0] || action.toolDisplayName);
+    if (presentation === "timeline" && interaction.status === "pending") {
+      const waiting = waitingForAddresseeTimelineRow({
+        interaction,
+        anchorId,
+        currentUserId: cardProps.currentUserId,
+        userLabelMap: cardProps.userLabelMap,
+        previewText: toolPreview,
+      });
+      if (waiting) {
+        return <div data-testid="task-chat-tool-review" className="w-full">{waiting}</div>;
+      }
     }
     return (
       <div id={anchorId} data-interaction-id={interaction.id} data-testid="task-chat-tool-review" className="w-full space-y-2">
@@ -130,6 +174,16 @@ export function TaskChatInteractionCard({
     const preview = interaction.summary ?? ("prompt" in interaction.payload ? interaction.payload.prompt : null);
     // One truncated line: show the words, not the markdown syntax.
     const previewText = preview ? markdownToPlainText(preview) : null;
+    const waiting = previewText
+      ? waitingForAddresseeTimelineRow({
+        interaction,
+        anchorId,
+        currentUserId: cardProps.currentUserId,
+        userLabelMap: cardProps.userLabelMap,
+        previewText,
+      })
+      : null;
+    if (waiting) return waiting;
     const showPlan = interaction.kind === "request_confirmation"
       && interaction.payload.target?.type === "issue_document" && interaction.payload.target.key === "plan"
       && planDocument && showPlanPreview
