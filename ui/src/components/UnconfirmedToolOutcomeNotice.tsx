@@ -56,7 +56,8 @@ export function UnconfirmedToolOutcomeNotice({ issueId, companyId, refreshToken,
   const canConfirm = (accessView.kind === "ready" || accessView.kind === "stale")
     && canBoardResolveRecoveryAction(companyId, access.data);
 
-  if (list.isError && !list.data) {
+  const listView = useQueryView(list);
+  if (listView.kind === "error" && listView.data === undefined) {
     return (
       <InlineBanner tone="danger" compact className={className} title="Couldn’t check this task’s tool calls"
         actions={<Button variant="outline" size="sm" onClick={() => void list.refetch()}>Try again</Button>}>

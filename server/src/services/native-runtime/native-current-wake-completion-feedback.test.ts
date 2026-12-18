@@ -130,7 +130,10 @@ describe.skipIf(!support.supported)("current-wake completion feedback", () => {
       error => (error as Error).message,
     );
     expect(correction).toContain("If the reader reports that the snapshot changed, restart without a cursor");
-    await expect(value.read(second.nextCursor)).rejects.toThrow("paperclip_current_wake_comments_snapshot_changed");
+    await expect(value.read(second.nextCursor)).resolves.toMatchObject({
+      outcome: "failed",
+      error: { code: "paperclip_current_wake_comments_snapshot_changed" },
+    });
     const restarted = await value.read();
     expect(restarted).toMatchObject({ complete: true, nextCursor: null });
     expect(restarted.comments[0]?.bodyChunk).toBe("A revised request");

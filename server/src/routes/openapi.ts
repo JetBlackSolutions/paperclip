@@ -304,6 +304,7 @@ import {
   confirmNativeControllerStoppedSchema,
   confirmOwnerGoneSchema,
   confirmRunStoppedSchema,
+  confirmToolOutcomeSchema,
   cancelIssueThreadInteractionSchema,
   // Secret provider configs and remote import
   createSecretProviderConfigSchema,
@@ -12185,6 +12186,22 @@ registerCurrentRoute({
   summary: "Confirm that a local run whose process was never recorded stopped, so its parked Retry can start",
   body: confirmRunStoppedSchema,
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+
+registerCurrentRoute({
+  method: "get",
+  path: "/api/issues/{id}/unconfirmed-tool-outcomes",
+  tags: ["issues"],
+  summary: "List tool calls on this task whose outcome could not be confirmed",
+});
+
+registerCurrentRoute({
+  method: "post",
+  path: "/api/issues/{id}/unconfirmed-tool-outcomes/{invocationId}/confirm",
+  tags: ["issues"],
+  summary: "Record a person's confirmation of what happened to an uncertain tool call",
+  body: confirmToolOutcomeSchema,
+  responses: { 200: r.ok(), 201: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
 });
 
 registerCurrentRoute({
