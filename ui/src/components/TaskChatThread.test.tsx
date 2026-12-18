@@ -4524,7 +4524,7 @@ describe.each([true, false])("Unanswered question history (conversationMode=%s)"
   it("shows a question for someone else as read-only but lets its recipient answer", async () => {
     const addressed = { ...old, addresseeUserId: "user-recipient" };
     const submit = vi.fn(async () => undefined);
-    const show = (currentUserId: string) => render(<TaskChatThread {...props}
+    const show = (currentUserId: string | null | undefined) => render(<TaskChatThread {...props}
       currentUserId={currentUserId}
       userLabelMap={new Map([["user-recipient", "Taylor"]])}
       comments={[]} interactions={[addressed]} onSubmitInteractionAnswers={submit} />);
@@ -4535,11 +4535,43 @@ describe.each([true, false])("Unanswered question history (conversationMode=%s)"
     expect(container.querySelector('[data-testid="task-chat-unanswered-question"]')).toBeNull();
     expect(submit).not.toHaveBeenCalled();
 
+    show(null);
+    expect(container.textContent).not.toContain("Waiting for Taylor");
+    expect(takeover()).toBeNull();
+
     show("user-recipient");
     expect(takeover()?.textContent).toContain("Which color?");
     await click("Yes");
     await click("Submit answers");
     expect(submit).toHaveBeenCalledWith(addressed, [{ questionId: "old-question", optionIds: ["yes"] }]);
+  });
+
+  it("shows an addressed confirmation as waiting for non-recipients but keeps takeover for the recipient", async () => {
+    const fixtures = await import("@/fixtures/issueThreadInteractionFixtures");
+    const addressed = {
+      ...fixtures.genericPendingRequestConfirmationInteraction,
+      addresseeUserId: "user-recipient",
+      effectiveResolverPolicy: "human_only" as const,
+      requestedResolverPolicy: "human_only" as const,
+      resolverPolicy: "human_only" as const,
+    };
+    const onAcceptInteraction = vi.fn();
+    const show = (currentUserId: string | null) => render(<TaskChatThread {...props}
+      currentUserId={currentUserId}
+      userLabelMap={new Map([["user-recipient", "Taylor"]])}
+      comments={[]} interactions={[addressed]} onAcceptInteraction={onAcceptInteraction} />);
+
+    show("user-board");
+    expect(container.textContent).toContain("Waiting for Taylor");
+    expect(takeover()).toBeNull();
+    expect(container.querySelector('[data-testid="task-chat-pending-request"]')).toBeNull();
+    expect(onAcceptInteraction).not.toHaveBeenCalled();
+
+    show("user-recipient");
+    expect(takeover()).not.toBeNull();
+    expect(container.textContent).not.toContain("Waiting for Taylor");
+    await click("Approve");
+    expect(onAcceptInteraction).toHaveBeenCalledWith(addressed);
   });
 
   it("collapses a displayed question when a new user message arrives", async () => {

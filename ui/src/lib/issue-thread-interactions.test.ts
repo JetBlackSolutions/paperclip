@@ -14,6 +14,8 @@ import {
   interactionReadinessRefetchInterval,
   isDegenerateAskUserQuestions,
   isDeferredConversationInteraction,
+  isInteractionComposerTakeoverBlockedForViewer,
+  isQuestionAddressedToAnotherUser,
   isSupersededByNewerSiblingInteraction,
   shouldHideInteractionCard,
   normalizeRequestConfirmationTargetHref,
@@ -35,6 +37,67 @@ const resolverPolicyFields = {
   effectiveResolverPolicySource: "requested",
   legacyResolverPolicyAliases: { requested: "board_or_agents", effective: "board_or_agents" },
 } as const;
+
+describe("personal addressee interactions", () => {
+  const base = {
+    id: "interaction-1",
+    companyId: "company-1",
+    issueId: "issue-1",
+    status: "pending" as const,
+    continuationPolicy: "wake_assignee" as const,
+    ...resolverPolicyFields,
+    createdAt: "2026-04-06T12:00:00.000Z",
+    updatedAt: "2026-04-06T12:00:00.000Z",
+    addresseeUserId: "user-recipient",
+    result: null,
+  };
+
+  it.each([
+    "ask_user_questions",
+    "request_confirmation",
+    "suggest_tasks",
+  ] as const)("blocks composer takeover for non-recipients on %s", (kind) => {
+    const interaction = {
+      ...base,
+      kind,
+      payload: kind === "suggest_tasks"
+        ? { version: 1 as const, tasks: [{ clientKey: "a", title: "Task" }] }
+        : kind === "request_confirmation"
+          ? { version: 1 as const, prompt: "Proceed?" }
+          : { version: 1 as const, questions: [{ id: "q", prompt: "Pick?", selectionMode: "single" as const, options: [{ id: "y", label: "Yes" }] }] },
+    } as IssueThreadInteraction;
+    expect(isInteractionComposerTakeoverBlockedForViewer(interaction, "user-board")).toBe(true);
+    expect(isQuestionAddressedToAnotherUser(interaction, "user-board")).toBe(true);
+    expect(isInteractionComposerTakeoverBlockedForViewer(interaction, "user-recipient")).toBe(false);
+    expect(isQuestionAddressedToAnotherUser(interaction, "user-recipient")).toBe(false);
+  });
+
+  it("withholds waiting copy and takeover until the viewer id is known", () => {
+    const interaction = {
+      ...base,
+      kind: "ask_user_questions" as const,
+      payload: {
+        version: 1 as const,
+        questions: [{ id: "q", prompt: "Pick?", selectionMode: "single" as const, options: [{ id: "y", label: "Yes" }] }],
+      },
+    } as IssueThreadInteraction;
+    for (const currentUserId of [null, undefined]) {
+      expect(isQuestionAddressedToAnotherUser(interaction, currentUserId)).toBe(false);
+      expect(isInteractionComposerTakeoverBlockedForViewer(interaction, currentUserId)).toBe(true);
+    }
+  });
+
+  it("ignores interactions without a human addressee", () => {
+    const interaction = {
+      ...base,
+      addresseeUserId: null,
+      kind: "request_confirmation" as const,
+      payload: { version: 1 as const, prompt: "Proceed?" },
+    } as IssueThreadInteraction;
+    expect(isInteractionComposerTakeoverBlockedForViewer(interaction, "user-board")).toBe(false);
+    expect(isQuestionAddressedToAnotherUser(interaction, "user-board")).toBe(false);
+  });
+});
 
 describe("buildSuggestedTaskTree", () => {
   it("preserves parent-child relationships from client keys", () => {

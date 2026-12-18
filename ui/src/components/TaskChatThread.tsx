@@ -116,7 +116,7 @@ import {
 import { orderTaskCreationItems, taskCreationSourceRunId } from "@/components/task-chat/task-creation-order";
 import {
   interactionReplacesComposerSkip,
-  isQuestionAddressedToAnotherUser,
+  isInteractionComposerTakeoverBlockedForViewer,
   shouldHideInteractionCard,
 } from "@/lib/issue-thread-interactions";
 import { isOnboardingWelcomeChoice, isOverviewVerificationPlaceholder } from "@/lib/onboarding-chat";
@@ -2796,7 +2796,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
       .filter(
         (interaction) =>
           interaction.status === "pending" &&
-          !isQuestionAddressedToAnotherUser(interaction, currentUserId) &&
+          !isInteractionComposerTakeoverBlockedForViewer(interaction, currentUserId) &&
           interaction.kind !== "connection_intent" &&
           interaction.kind !== "suggest_routine" &&
           // A proposed bar stays in the conversation; the agent does not wait on it.
