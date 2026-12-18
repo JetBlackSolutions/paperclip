@@ -8,7 +8,7 @@ const messages = (companyId: string, roomId: string) => room(companyId, roomId) 
 export const teamChatApi = {
   contacts: (companyId: string) => api.get<TeamChatContact[]>(`${base(companyId)}/contacts`),
   rooms: (companyId: string) => api.get<TeamChatRoom[]>(`${base(companyId)}/rooms`),
-  openDm: (companyId: string, recipientUserId: string) => api.post<{ id: string }>(`${base(companyId)}/dms`, { recipientUserId }),
+  openDm: (companyId: string, recipientUserIds: string[]) => api.post<{ id: string }>(`${base(companyId)}/dms`, { recipientUserIds }),
   messages: (companyId: string, roomId: string, before?: string) => api.get<TeamChatPage>(
     messages(companyId, roomId) + (before ? `?before=${encodeURIComponent(before)}` : ""),
   ),

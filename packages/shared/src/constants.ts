@@ -1408,6 +1408,8 @@ export const TOOL_AUDIT_EVENT_TYPES = [
   "runtime_started",
   "runtime_stopped",
   "rate_limited",
+  // A person confirmed the outcome of an uncertain call (see tool-outcome-confirmations.ts).
+  "outcome_confirmed",
 ] as const;
 export type ToolAuditEventType = (typeof TOOL_AUDIT_EVENT_TYPES)[number];
 

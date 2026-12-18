@@ -99,7 +99,8 @@ function ClassicSidebar({ children }: { children?: ReactNode }) {
   const liveIssueIds = new Set(
     (liveRuns ?? []).flatMap((run) => run.issueId ? [run.issueId] : []),
   );
-  const chatRail = agentChatEnabled && streamlinedUiEnabled;
+  const chatAvailable = agentChatEnabled || Boolean(viewerId && viewerId !== "local-board");
+  const chatRail = chatAvailable && streamlinedUiEnabled;
   // The merged Tasks page only exists in the streamlined shell, so the legacy
   // shell keeps its Inbox row even with the flag on.
   const combinedInboxTasks = streamlinedUiEnabled && experimentalSettings?.enableCombinedInboxTasks === true;
@@ -192,11 +193,10 @@ function ClassicSidebar({ children }: { children?: ReactNode }) {
             <span className="truncate">New Task</span>
           </button>
           <SidebarNavItem to="/search" label="Search" icon={Search} />
-          {viewerId && viewerId !== "local-board" ? <SidebarNavItem to="/team-chat" label="Team Chat" icon={MessagesSquare} /> : null}
           {responsibilitiesHome ? (
             <>
               <SidebarNavItem to="/responsibilities" label="Dashboard" icon={Compass} />
-              {agentChatEnabled ? chatItem : null}
+              {chatAvailable ? chatItem : null}
               {tasksItem}
               {inboxItem}
             </>
@@ -204,7 +204,7 @@ function ClassicSidebar({ children }: { children?: ReactNode }) {
             <>
               {dashboardItem}
               {inboxItem}
-              {agentChatEnabled && !chatRail ? chatItem : null}
+              {chatAvailable && !chatRail ? chatItem : null}
             </>
           )}
           {showDecisions ? (

@@ -58,6 +58,7 @@ import type { ToolMcpGatewayTokenAction } from "@paperclipai/shared";
 import type { PluginToolDispatcher } from "../services/plugin-tool-dispatcher.js";
 import { mcpGatewayProtocolRoutes, toolGatewayRoutes } from "../routes/tool-gateway.js";
 import { issueRoutes } from "../routes/issues.js";
+import { toolOutcomeConfirmationRoutes } from "../routes/tool-outcome-confirmations.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { toolAccessService } from "../services/tool-access.js";
 import {
@@ -1942,6 +1943,84 @@ describeEmbeddedPostgres("tool gateway acceptance", () => {
       const [retained] = await db.select().from(toolInvocations).where(eq(toolInvocations.id, uncertain.id));
       expect(retained.status).toBe("timed_out");
     } finally { fetcher.mockRestore(); }
+  });
+
+  it("releases the recovery fence only after a person confirms the uncertain call's outcome", async () => {
+    const company = await createCompany(db);
+    const agent = await createAgent(db, company.id);
+    const { issue, run } = await createIssueAndRun(db, company.id, agent.id);
+    const provider = await startFakeRemoteMcpServer(({ body }) => ({
+      body: { jsonrpc: "2.0", id: body?.id, result: { content: [{ type: "text", text: "repo read" }] } },
+    }));
+    const remote = await createRemoteMcpTool(db, company.id, { connectionName: "Executor", url: provider.url });
+    await allowAllToolsForAgent(db, company.id, agent.id);
+    const toolCalls = () => provider.requests.filter(item => item.body?.method === "tools/call");
+    try {
+      const gateway = createTestToolGatewayService(db);
+      const session = await gateway.createSession({ companyId: company.id, agentId: agent.id, runId: run.id });
+      const tool = (await gateway.listToolsForSession(session.token))
+        .find(item => item.connectionId === remote.connection.id)!;
+      const [source] = await db.insert(heartbeatRuns).values({ companyId: company.id, agentId: agent.id,
+        issueId: issue.id, status: "failed", createdAt: new Date(Date.now() - 60_000),
+        finishedAt: new Date(Date.now() - 30_000) }).returning();
+      const intentId = randomUUID();
+      await db.insert(agentWakeupRequests).values({ id: intentId, companyId: company.id, agentId: agent.id,
+        runId: run.id, source: "on_demand", reason: "task_retry", status: "coalesced",
+        requestedByActorType: "user", requestedByActorId: "board",
+        payload: { issueId: issue.id, taskRetry: { schema: "paperclip.task-retry.v1",
+          generationId: intentId, sourceRunId: source.id, actorId: "board", strategy: "fresh_isolated_workspace" } } });
+      const [uncertain] = await db.insert(toolInvocations).values({ companyId: company.id,
+        issueId: issue.id, runId: source.id, agentId: agent.id, connectionId: remote.connection.id,
+        toolName: tool.name, riskLevel: "write", status: "timed_out", startedAt: new Date(Date.now() - 50_000) }).returning();
+
+      const routeApp = (actor: Express.Request["actor"]) => {
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => { req.actor = actor; next(); });
+        app.use("/api", toolOutcomeConfirmationRoutes(db));
+        app.use(errorHandler);
+        return app;
+      };
+      const board = routeApp({ type: "board", userId: "board-user", source: "local_implicit", isInstanceAdmin: true } as Express.Request["actor"]);
+      const agentApp = routeApp({ type: "agent", companyId: company.id, agentId: agent.id, runId: run.id,
+        source: "agent_jwt" } as Express.Request["actor"]);
+      const listPath = `/api/issues/${issue.id}/unconfirmed-tool-outcomes`;
+      const confirmPath = `${listPath}/${uncertain.id}/confirm`;
+
+      const listed = await request(board).get(listPath).expect(200);
+      expect(listed.body.outcomes).toEqual([expect.objectContaining({ invocationId: uncertain.id,
+        connectionName: "Executor", toolName: tool.name, status: "timed_out" })]);
+
+      // The agent that is fenced can neither see nor clear its own fence.
+      expect((await request(agentApp).get(listPath)).status).toBe(403);
+      expect((await request(agentApp).post(confirmPath).send({ outcome: "not_applied" })).status).toBe(403);
+      await expect(gateway.executeTool({ sessionToken: session.token, tool: tool.name,
+        idempotencyKey: randomUUID(), parameters: { key: "k", value: "v" } }))
+        .rejects.toMatchObject({ status: 409, reasonCode: "recovery_effect_outcome_unresolved" });
+
+      expect((await request(board).post(confirmPath).send({ outcome: "maybe" })).status).toBe(400);
+      const confirmed = await request(board).post(confirmPath)
+        .send({ outcome: "not_applied", note: "Checked GitHub: nothing changed." }).expect(201);
+      expect(confirmed.body).toMatchObject({ invocationId: uncertain.id, outcome: "not_applied", created: true });
+      // A second answer does not replace the first.
+      const repeated = await request(board).post(confirmPath).send({ outcome: "applied" }).expect(200);
+      expect(repeated.body).toMatchObject({ outcome: "not_applied", created: false });
+
+      expect((await request(board).get(listPath).expect(200)).body.outcomes).toEqual([]);
+      const [retained] = await db.select().from(toolInvocations).where(eq(toolInvocations.id, uncertain.id));
+      expect(retained.status).toBe("timed_out");
+      const [activity] = await db.select().from(activityLog).where(and(eq(activityLog.companyId, company.id),
+        eq(activityLog.action, "tool_gateway.outcome_confirmed")));
+      expect(activity).toMatchObject({ actorType: "user", actorId: "board-user", entityType: "issue", entityId: issue.id,
+        details: expect.objectContaining({ invocationId: uncertain.id, outcome: "not_applied" }) });
+
+      // The fence is released: the call now reaches the provider and completes.
+      expect(toolCalls()).toHaveLength(0);
+      expect(await gateway.executeTool({ sessionToken: session.token, tool: tool.name,
+        idempotencyKey: randomUUID(), parameters: { key: "k", value: "v" } }))
+        .toMatchObject({ status: "completed", result: { content: "repo read" } });
+      expect(toolCalls()).toHaveLength(1);
+    } finally { await provider.close(); }
   });
 
   it("filters discovery, executes a remote HTTP fixture, and audits run and issue links", async () => {

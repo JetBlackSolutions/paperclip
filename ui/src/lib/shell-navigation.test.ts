@@ -84,3 +84,8 @@ describe("shell navigation", () => {
     })).toBe("/dashboard");
   });
 });
+
+it("keeps the shared People chat route out of the agent task detail shell", () => {
+  expect(classifyShellRoute("/PAP/chats/people", "PAP").isTaskDetail).toBe(true);
+  expect(classifyShellRoute("/PAP/chats/people/rooms", "PAP").isTaskDetail).toBe(false);
+});

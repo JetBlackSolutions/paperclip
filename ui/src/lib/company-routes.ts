@@ -1,3 +1,5 @@
+export const PEOPLE_CHAT_PATH = "/chats/people/rooms";
+
 const BOARD_ROUTE_ROOTS = new Set([
   "dashboard",
   "responsibilities",
