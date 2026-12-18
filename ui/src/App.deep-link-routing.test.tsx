@@ -54,6 +54,7 @@ vi.mock("./pages/apps/AppsConnect", () => ({ AppsConnect: () => <div>CONNECT_APP
 vi.mock("./pages/AgentChats", () => ({ AgentChats: () => <div>CHATS_PAGE</div> }));
 vi.mock("./pages/Inbox", () => ({ Inbox: () => <div>INBOX_PAGE</div> }));
 vi.mock("./pages/Issues", () => ({ Issues: () => <div>TASKS_PAGE</div> }));
+vi.mock("./hooks/usePeopleChatAvailable", () => ({ usePeopleChatAvailable: () => false }));
 
 const PAP_COMPANY = {
   id: "company-1",

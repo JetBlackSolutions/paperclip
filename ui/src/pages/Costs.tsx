@@ -1006,7 +1006,7 @@ export function Costs({
         </TabsContent>
 
         <TabsContent value="budgets" className="mt-4 min-w-0 max-w-full space-y-4">
-          {executionMutation.isError && executionMutation.variables?.companyId === companyId && (
+          {executionMutation.isError && executionMutation.variables?.companyId === companyId && ( // query-error-ok: mutation feedback; budget data above stays visible
             <p role="alert" className="text-sm text-destructive">Could not change execution state. Check the current pause or budget status before trying again.</p>
           )}
           {policyMutation.error && <p role="alert" className="text-sm text-destructive">Could not update the budget policy. Review your settings and try again.</p>}

@@ -109,7 +109,7 @@ test("Coordinator agent switching preserves drafts and opens one conversation on
     await page.goto(f.route);
     await expect(page.getByRole("navigation", { name: "Workspace navigation" })).toBeVisible();
     const editor = page.getByTestId("task-chat-composer-input").locator('[contenteditable="true"]');
-    const contacts = page.getByRole("complementary", { name: "Chat contacts", exact: true });
+    const contacts = page.getByRole("complementary", { name: "Agents", exact: true });
     const switchTo = async (name: string) => {
       const contact = contacts.getByRole("link", { name: new RegExp(`^${name}`) });
       await contact.click();
@@ -163,7 +163,7 @@ test("secondary chat navigation preserves layout, unique conversations, history,
     expect(await json(await request.get(`/api/companies/${f.company.id}/primary-agent/me`))).toMatchObject({
       primaryAgentId: f.agents[0].id, initialized: true,
     });
-    const sidebar = page.getByRole("complementary", { name: "Chat contacts", exact: true });
+    const sidebar = page.getByRole("complementary", { name: "Agents", exact: true });
     const nav = sidebar.getByRole("navigation", { name: "Agent conversations" });
     const alphaLink = nav.getByRole("link", { name: /^Alpha/ });
     const betaLink = nav.getByRole("link", { name: /^Beta/ });

@@ -25,6 +25,7 @@ export const AGENT_REVISION_FIELD_SESSION_INPUTS = {
   title: excluded(LIVE_AGENT_IDENTITY),
   capabilities: excluded(LIVE_AGENT_IDENTITY),
   reportsTo: excluded(LIVE_AGENT_IDENTITY),
+  reportsToUserId: excluded(LIVE_AGENT_IDENTITY),
   icon: excluded("Board display only."),
   appearance: excluded("Board display only."),
   budgetMonthlyCents: excluded("Budget admission runs before a run starts; it is not run input."),
