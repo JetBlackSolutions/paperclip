@@ -2711,7 +2711,6 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       forgetSettledClaimBackoffs(agentId, queuedRuns);
       if (queuedRuns.length === 0) return [];
       const freshQueuedRunsOnly = queuedRuns.every(run => !run.startedAt);
-      const externalBotReady = !freshQueuedRunsOnly || await canStartNewExternalBotWork(agent);
       const externalBotConnectionIsReady = !freshQueuedRunsOnly || await externalBotConnectionReady(agent);
       if (externalBotConnectionIsReady && agent.adapterType === "paperclip_runner") await clearExternalAgentWait(queuedRuns.map(run => run.id));
       if (!externalBotConnectionIsReady && freshQueuedRunsOnly) {
@@ -2737,6 +2736,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         }
         return [];
       }
+      // A connected bot that is busy with another assignment keeps new work queued, with no
+      // wait: only an unready connection, handled above, can end a run.
+      if (freshQueuedRunsOnly && !await canStartNewExternalBotWork(agent)) return [];
 
       const dependencyReadiness = await listQueuedRunDependencyReadiness(agent.companyId, queuedRuns);
       const queuedIssueIds = [...new Set(queuedRuns.flatMap((run) => {

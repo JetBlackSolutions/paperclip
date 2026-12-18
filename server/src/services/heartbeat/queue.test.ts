@@ -1513,13 +1513,15 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
   describe("new work for an external bot that is not ready", () => {
     const later = () => vi.spyOn(Date, "now").mockReturnValue(Date.now() + EXTERNAL_BOT_START_WAIT_MS + 1_000);
     afterEach(() => { vi.restoreAllMocks(); });
-    function externalUnreadyMocks(overrides: Partial<HeartbeatQueueDependencies> = {}) {
+    // Typed mocks only: spreading a Partial<HeartbeatQueueDependencies> here would widen every
+    // dependency to "mock or real function" and hide the mock methods the tests call.
+    function externalUnreadyMocks() {
+      const reason = "Grok Bot requires a verified routine round trip.";
       return {
-        canStartNewExternalBotWork: vi.fn(async () => false),
-        externalBotConnectionReady: vi.fn(async () => false),
-        externalBotConnectionUnreadyReason: vi.fn(async () => "Grok Bot requires a verified routine round trip."),
-        externalBotNewWorkBlockReason: vi.fn(async () => "Grok Bot requires a verified routine round trip."),
-        ...overrides,
+        canStartNewExternalBotWork: vi.fn<HeartbeatQueueDependencies["canStartNewExternalBotWork"]>(async () => false),
+        externalBotConnectionReady: vi.fn<HeartbeatQueueDependencies["externalBotConnectionReady"]>(async () => false),
+        externalBotConnectionUnreadyReason: vi.fn<NonNullable<HeartbeatQueueDependencies["externalBotConnectionUnreadyReason"]>>(async () => reason),
+        externalBotNewWorkBlockReason: vi.fn<NonNullable<HeartbeatQueueDependencies["externalBotNewWorkBlockReason"]>>(async () => reason),
       };
     }
     async function unready() {
@@ -1533,8 +1535,9 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
       const { run, agent, issue, company } = await fixture("queued");
       await db.update(issues).set({ executionRunId: null, executionLockedAt: null }).where(eq(issues.id, issue.id));
       await db.update(heartbeatRuns).set({ responsibleUserId: "queue-test-user" }).where(eq(heartbeatRuns.id, run.id));
-      const deps = { ...callbacks(db), ...externalUnreadyMocks({ externalBotConnectionUnreadyReason: vi.fn(async () => null),
-        externalBotNewWorkBlockReason: vi.fn(async () => null) }) };
+      const deps = { ...callbacks(db), ...externalUnreadyMocks() };
+      deps.externalBotConnectionUnreadyReason.mockResolvedValue(null);
+      deps.externalBotNewWorkBlockReason.mockResolvedValue(null);
       deps.getAgent.mockResolvedValue({ ...agent, adapterType: "paperclip_runner", adapterConfig: { provider: "grok_bot" } });
       return { run, agent, issue, company, deps, queue: createHeartbeatQueue(db, deps) };
     }
@@ -1615,15 +1618,18 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     it("does not park a connected-but-busy bot in unready-wait", async () => {
       const { run, agent } = await fixture("queued");
       await db.update(heartbeatRuns).set({ responsibleUserId: "queue-test-user" }).where(eq(heartbeatRuns.id, run.id));
-      const deps = { ...callbacks(db), ...externalUnreadyMocks({
-        canStartNewExternalBotWork: vi.fn(async () => false),
-        externalBotConnectionReady: vi.fn(async () => true),
-      }) };
+      // Connected, but `canStartNewExternalBotWork` stays false: the bot already has an assignment.
+      const deps = { ...callbacks(db), ...externalUnreadyMocks() };
+      deps.externalBotConnectionReady.mockResolvedValue(true);
       deps.getAgent.mockResolvedValue({ ...agent, adapterType: "paperclip_runner", adapterConfig: { provider: "grok_bot" } });
       const queue = createHeartbeatQueue(db, deps);
       expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
       later();
       expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+      // The busy gate ends each pass before it reads dependencies or tries a claim.
+      expect(deps.canStartNewExternalBotWork).toHaveBeenCalledTimes(2);
+      expect(deps.issuesSvc.listDependencyReadiness).not.toHaveBeenCalled();
+      expect(deps.executeRun).not.toHaveBeenCalled();
       expect(deps.cancelRunInternal).not.toHaveBeenCalled();
       const [current] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
       expect(current.resultJson ?? {}).not.toHaveProperty(EXTERNAL_AGENT_WAIT_KEY);
@@ -1656,7 +1662,11 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
         getSchedulingSuppression: deps.getSchedulingSuppression,
         toAgentOrgRow: preparation.toAgentOrgRow,
         groupAgentOrgRowsByCompany: preparation.groupAgentOrgRowsByCompany,
-        issuesSvc: deps.issuesSvc as HeartbeatSchedulingDependencies["issuesSvc"],
+        // Scheduling reads a different slice of the issue service than the queue does.
+        issuesSvc: {
+          listReviewAttention: vi.fn<HeartbeatSchedulingDependencies["issuesSvc"]["listReviewAttention"]>(async () => new Map()),
+          create: vi.fn<HeartbeatSchedulingDependencies["issuesSvc"]["create"]>(),
+        },
         scheduleBoundedRetryForRun: vi.fn(),
         enqueueWakeup: vi.fn(),
         parseHeartbeatPolicy: queue.parseHeartbeatPolicy,
