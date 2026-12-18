@@ -122,7 +122,8 @@ const validBody = {
   candidateAgentIds: [agentA, agentB],
 };
 
-function boardActor(overrides: Record<string, unknown> = {}) {
+// Typed as the request's actor so "board" and "session" stay literals rather than widening to string.
+function boardActor(overrides: Partial<express.Request["actor"]> = {}): express.Request["actor"] {
   return {
     type: "board",
     userId: "user-1",
