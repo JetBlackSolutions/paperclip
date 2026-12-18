@@ -42,6 +42,10 @@ vi.mock("@/hooks/useCoordinatorAttentionCount", () => ({
   useCoordinatorAttentionCount: () => 96,
 }));
 
+vi.mock("@/hooks/usePeopleChatAvailable", () => ({
+  usePeopleChatAvailable: () => false,
+}));
+
 describe("MobileBottomNav", () => {
   let container: HTMLDivElement;
   let root: Root | null = null;
