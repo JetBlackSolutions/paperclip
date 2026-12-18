@@ -390,6 +390,7 @@ import {
   publishChatPublicationSchema,
   resolveChatActionSchema,
   resolveChatPublicationSchema,
+  confirmToolOutcomeSchema,
   replaceChatEndpointResourcesSchema,
   updateChatEndpointSchema,
 } from "@paperclipai/shared";
@@ -4779,6 +4780,27 @@ registry.registerPath({
 });
 
 registry.registerPath({
+  method: "get",
+  path: "/api/issues/{id}/unconfirmed-tool-outcomes",
+  tags: ["issues"],
+  summary: "List tool outcomes awaiting operator confirmation",
+  request: { params: z.object({ id: z.string() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/issues/{id}/unconfirmed-tool-outcomes/{invocationId}/confirm",
+  tags: ["issues"],
+  summary: "Confirm an unconfirmed tool outcome",
+  request: {
+    params: z.object({ id: z.string(), invocationId: z.string() }),
+    body: jsonBody(confirmToolOutcomeSchema),
+  },
+  responses: { 200: r.ok(), 201: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+
+registry.registerPath({
   method: "put",
   path: "/api/issues/{id}/title",
   tags: ["issues"],
@@ -6403,7 +6425,7 @@ registry.registerPath({
 registry.registerPath({
   method: "post", path: "/api/companies/{companyId}/team-chat/dms", tags: ["team-chat"],
   summary: "Open or reuse a direct message",
-  description: `${teamChatAccess} Returns the private DM for the exact participant set, creating it if needed. Pass one to 50 distinct other company members. The legacy singular recipient field still works. Viewers get 403.`,
+  description: `${teamChatAccess} Returns the one DM between the two people, creating it if needed. Viewers get 403.`,
   request: { params: teamChatParams, body: jsonBody(createTeamDmSchema) },
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
 });

@@ -126,6 +126,7 @@ const apiPrefixes: Record<string, string> = {
   "workspace-preferences.ts": "/api",
   "workload-identity.ts": "/api",
   "agent-setup-progress.ts": "/api",
+  "tool-outcome-confirmations.ts": "/api",
 };
 
 const ROUTE_LITERAL_PATTERN =
