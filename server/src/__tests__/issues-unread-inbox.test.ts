@@ -94,7 +94,7 @@ describeEmbeddedPostgres("Mine unread badge", () => {
     await ctx.db.insert(issueThreadInteractions).values([foreignTask, ownTask].map(issueId => ({
       companyId, issueId, kind: "request_confirmation", status: "pending",
       addresseeUserId: issueId === foreignTask ? recipient : userId,
-      effectiveResolverPolicy: "human_only", effectiveResolverPolicySource: "requested",
+      effectiveResolverPolicy: "human_only" as const, effectiveResolverPolicySource: "requested" as const,
       payload: { version: 1 as const, prompt: "Accept?" }, createdAt: newer,
     })));
     // Other new activity would make the bad archive resurfacing visible as unread.
