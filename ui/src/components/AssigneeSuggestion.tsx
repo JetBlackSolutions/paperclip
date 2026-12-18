@@ -260,7 +260,10 @@ export function AssigneeSuggestionNotice({ state, nameOf, onChoose, disabled }: 
     const viaPerson = suggestion.lead.kind === "user";
     offer(valueOf(suggestion.lead), (name) => (viaPerson ? `Send to ${name} (lead, no AI usage)` : `Send to ${name} (lead)`));
   }
-  if (previousValue) offer(previousValue, (name) => `Keep ${name}`);
+  // A paused earlier default would not start the task, so it is not offered here either; the assignee menu still lists it.
+  const previousIsPaused = previousValue.startsWith("agent:")
+    && state.unavailableAgentIds.includes(previousValue.slice("agent:".length));
+  if (previousValue && !previousIsPaused) offer(previousValue, (name) => `Keep ${name}`);
 
   return (
     <div role="status" aria-live="polite" data-testid="assignee-suggestion" className="flex flex-col gap-1.5 pt-2 pb-2 text-xs text-muted-foreground">

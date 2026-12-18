@@ -23,7 +23,11 @@ const agents = [
 ];
 const names: Record<string, string> = { "agent:support": "Support bot", "agent:lead": "Atlas", "agent:wp": "Quill" };
 
-function Harness({ text, initialAuto = true }: { text: string; initialAuto?: boolean }) {
+function Harness({ text, initialAuto = true, unavailableAgentIds = [] }: {
+  text: string;
+  initialAuto?: boolean;
+  unavailableAgentIds?: string[];
+}) {
   const [value, setValue] = useState("agent:support");
   const [auto, setAuto] = useState(initialAuto);
   const state = useAssigneeSuggestion({
@@ -32,7 +36,7 @@ function Harness({ text, initialAuto = true }: { text: string; initialAuto?: boo
     text,
     agents,
     assignableUserIds: [],
-    unavailableAgentIds: [],
+    unavailableAgentIds,
     currentValue: value,
     defaultValue: "agent:support",
     onApply: setValue,
@@ -52,9 +56,9 @@ function Harness({ text, initialAuto = true }: { text: string; initialAuto?: boo
 describe("assignee suggestion in the new-task box", () => {
   let container: HTMLDivElement;
   let root: Root;
-  const render = (text: string) => act(async () => {
+  const render = (text: string, unavailableAgentIds?: string[]) => act(async () => {
     root.render(
-      <QueryClientProvider client={client}><Harness text={text} /></QueryClientProvider>,
+      <QueryClientProvider client={client}><Harness text={text} unavailableAgentIds={unavailableAgentIds} /></QueryClientProvider>,
     );
   });
   // Lets the typing pause elapse and pending requests settle.
@@ -89,6 +93,15 @@ describe("assignee suggestion in the new-task box", () => {
     expect(notice()).toContain("Suggested: Quill · matches “WordPress”");
     expect(button(/Send to Atlas \(lead\)/)).toBeTruthy();
     expect(button(/Keep Support bot/)).toBeTruthy();
+  });
+
+  it("does not offer to keep an earlier default that is paused", async () => {
+    await render("Update the WordPress theme", ["support"]);
+    await settle();
+    expect(assignee()).toBe("agent:wp");
+    expect(notice()).toContain("Suggested: Quill");
+    expect(button(/Send to Atlas \(lead\)/)).toBeTruthy();
+    expect(button(/Keep Support bot/)).toBeUndefined();
   });
 
   it("returns to the earlier assignee when the request no longer matches anyone", async () => {
