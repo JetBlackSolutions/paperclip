@@ -59,6 +59,7 @@ const apiPrefixes: Record<string, string> = {
   "ephemeral-enrollment.ts": "/api",
   "costs.ts": "/api",
   "team-chat.ts": "/api",
+  "tool-outcome-confirmations.ts": "/api",
   "dashboard.ts": "/api",
   "dot-runner.ts": "/api",
   "muse.ts": "/api",

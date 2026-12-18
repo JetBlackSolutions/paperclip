@@ -35,7 +35,7 @@ import { persistActivity } from "./activity-log.js";
 import { activeIssueInteractionCondition } from "./issue-question-context.js";
 
 import { hasHermesGatewayTerminalStopProof } from "@paperclipai/hermes-paperclip-adapter/gateway/server";
-import { historicalAdapterType, isConversationAdapter } from "./conversation-continuation.js";
+import { claimedAdapterType, historicalAdapterType, isConversationAdapter } from "./conversation-continuation.js";
 import { queuedCommentIdsFromWakePayload } from "./issue-queued-comment-queue.js";
 import { firstTurnDeliveredCommentIds, historyReadDeliveredCommentIds } from "./queued-comment-delivery.js";
 import { canResumePreservedResultFinalization } from "./preserved-result-finalization.js";
@@ -418,9 +418,10 @@ export async function admitExplicitNativeContinuation(input: {
     const freshIntent = await canSelectFreshWorkspace({ db, companyId, issueId, agentId, actorId,
       sourceRunId: run.id, evidence: strategyEvidence, taskRetryRequestId: input.taskRetryRequestId,
       queuedRequestId: input.queuedCommentRequestId ?? savedChatRequestId });
+    const runAdapterType = claimedAdapterType(run) ?? agent.adapterType;
     const legacyUserTurn = failedPreparation || run.runtimeMode === "legacy" &&
       action.cause === "legacy_execution_requires_reconciliation" &&
-      (isConversationAdapter(agent.adapterType) ||
+      (isConversationAdapter(runAdapterType) ||
         (agent.adapterType === "paperclip_runner" && (freshIntent || await hasVerifiedWorkspaceRepair(db, run))));
     // Saved input is a request for a new turn, never permission to undo an
     // operator Stop or redeliver a message already consumed by this run.
@@ -587,15 +588,18 @@ export async function admitExplicitNativeContinuation(input: {
         // Remote HTTP gateway adapters (hermes_gateway) never spawn a local OS child process;
         // require a saved terminal response from the gateway before clearing the hold so an
         // unconfirmed timeout cannot overlap with a still-running remote run.
+        const remoteGatewayAwaitingStop = historicalAdapter === "hermes_gateway"
+          && !hasHermesGatewayTerminalStopProof(run.resultJson);
         const remoteGatewayStopped = legacyUserTurn
           && historicalAdapter === "hermes_gateway"
           && hasHermesGatewayTerminalStopProof(run.resultJson);
+        const settledWithoutLocalProcess = await legacyRunNeverLaunched(db, run) && !remoteGatewayAwaitingStop;
         if (!run.processPid && !run.processGroupId &&
             !remoteGatewayStopped &&
             !await hasNativeLocalProcessStop(db, companyId, run.id) &&
             !await hasHistoricalSuspendedNativeSession(db, run) &&
             !await nativeRunNeverLaunched(db, run) &&
-            !await legacyRunNeverLaunched(db, run) &&
+            !settledWithoutLocalProcess &&
             !(run.runtimeMode === "native" &&
               await recordUnidentifiedLocalRunnerStop(db, run, { record: !input.dryRun }))) return blocked("process_identity_missing", "The previous run has no verified stop record. Paperclip cannot start this message yet.");
         if (run.processPid && !processStopped(run.processPid)) return blocked("process_running", "Waiting for the previous process to stop. Your message will start automatically.");
