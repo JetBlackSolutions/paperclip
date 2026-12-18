@@ -59,6 +59,39 @@ import type {
 } from "@paperclipai/shared";
 import { safeExternalHttpUrl, safeNavigableUrl } from "./safe-url";
 
+const HUMAN_ADDRESSEE_INTERACTION_KINDS = new Set<IssueThreadInteraction["kind"]>([
+  "ask_user_questions",
+  "request_confirmation",
+  "suggest_tasks",
+]);
+
+function isHumanAddresseeInteraction(interaction: IssueThreadInteraction): boolean {
+  return HUMAN_ADDRESSEE_INTERACTION_KINDS.has(interaction.kind)
+    && !!interaction.addresseeUserId;
+}
+
+/**
+ * When a durable interaction names a human addressee, only that person should
+ * get composer takeover. Unknown `currentUserId` (session still loading) is
+ * treated like a non-recipient so controls do not flash for the wrong viewer.
+ */
+export function isInteractionComposerTakeoverBlockedForViewer(
+  interaction: IssueThreadInteraction,
+  currentUserId?: string | null,
+): boolean {
+  if (!isHumanAddresseeInteraction(interaction)) return false;
+  return interaction.addresseeUserId !== currentUserId;
+}
+
+/** An addressed human input is informational for everyone else once the viewer is known. */
+export function isQuestionAddressedToAnotherUser(
+  interaction: IssueThreadInteraction,
+  currentUserId?: string | null,
+): boolean {
+  if (currentUserId == null) return false;
+  return isInteractionComposerTakeoverBlockedForViewer(interaction, currentUserId);
+}
+
 export function isInteractionPreparingApproval(interaction: IssueThreadInteraction): boolean {
   return interaction.status === "pending"
     && interaction.acceptanceBlocker === "workspace_sync_pending";
