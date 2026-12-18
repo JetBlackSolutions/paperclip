@@ -230,6 +230,11 @@ import {
 import { runClaudeLogin } from "@paperclipai/adapter-claude-local/server";
 import { createInviteRateLimiter } from "../services/invite-rate-limit.js";
 import {
+  createAssigneeSuggestionRateLimiter,
+  type AssigneeSuggestionRateLimitActor,
+  type AssigneeSuggestionRateLimiter,
+} from "../services/assignee-suggestion-rate-limit.js";
+import {
   SetupTokenSessionService,
   SetupTokenSessionError,
   assessConfidentialStartup,
@@ -570,6 +575,8 @@ export function agentRoutes(
      * bound yet. A test injects a fake factory and a fake lease manager to drive
      * the full route path.
      */
+    /** Per-company, per-actor limit for model-backed assignee suggestions. */
+    assigneeSuggestionRateLimiter?: AssigneeSuggestionRateLimiter;
     setupTokenLogin?: {
       factory: SetupTokenLoginProcessFactory;
       leases: SetupTokenLeaseManager;
@@ -656,6 +663,23 @@ export function agentRoutes(
 
   // Rate-limit the start route: a small window per company and owner (SR-4).
   const setupTokenRateLimiter = createInviteRateLimiter({ windowMs: 60_000, maxRequests: 5 });
+  const assigneeSuggestionRateLimiter =
+    options.assigneeSuggestionRateLimiter ?? createAssigneeSuggestionRateLimiter();
+
+  function assigneeSuggestionRateLimitActor(req: Request, companyId: string): AssigneeSuggestionRateLimitActor {
+    if (req.actor.type === "agent") {
+      return {
+        companyId,
+        actorType: "agent",
+        actorId: req.actor.agentId ?? req.actor.keyId ?? "unknown-agent",
+      };
+    }
+    return {
+      companyId,
+      actorType: "board",
+      actorId: req.actor.userId ?? req.actor.source ?? "board",
+    };
+  }
 
   // The deferred lease manager. It fails closed on acquire until a caller binds
   // the live transport. It still releases a lease by handle or by id, so a
@@ -4136,11 +4160,27 @@ export function agentRoutes(
   // client names the candidates by id; their descriptions are read here.
   router.post(
     "/companies/:companyId/agents/assignee-suggestion",
+    (req, _res, next) => {
+      assertCompanyAccess(req, req.params.companyId as string);
+      assertBoard(req);
+      next();
+    },
     validate(assigneeSuggestionRequestSchema),
     async (req, res) => {
       const companyId = req.params.companyId as string;
-      assertCompanyAccess(req, companyId);
-      assertBoard(req);
+      const rateLimit = assigneeSuggestionRateLimiter.consume(
+        assigneeSuggestionRateLimitActor(req, companyId),
+      );
+      res.setHeader("X-RateLimit-Limit", String(rateLimit.limit));
+      res.setHeader("X-RateLimit-Remaining", String(rateLimit.remaining));
+      if (!rateLimit.allowed) {
+        res.setHeader("Retry-After", String(rateLimit.retryAfterSeconds));
+        res.status(429).json({
+          error: "Assignee suggestion rate limit exceeded",
+          retryAfterSeconds: rateLimit.retryAfterSeconds,
+        });
+        return;
+      }
       const readable = await filterAgentsForActor(req, await svc.list(companyId));
       const byId = new Map(readable.map((agent) => [agent.id, agent]));
       const requested = [...new Set(req.body.candidateAgentIds as string[])];
@@ -4148,6 +4188,7 @@ export function agentRoutes(
         const agent = byId.get(id);
         // The same agents a task may be assigned to: creation rejects the others.
         return agent && agent.status !== "terminated" && agent.status !== "pending_approval"
+          && agent.status !== "paused"
           && agent.orgChainHealth?.status !== "invalid_org_chain" ? [agent] : [];
       });
       if (chosen.length < 2) {
