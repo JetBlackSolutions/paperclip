@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import type { TeamChatContact, TeamChatRoom, TeamChatMessage } from "@paperclipai/shared";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { describeError } from "@/api/errors";
 import { accessApi } from "../api/access";
 import { ApiError } from "../api/api-error";
 import { teamChatApi } from "../api/team-chat";
@@ -23,14 +24,15 @@ import { queryKeys } from "../lib/queryKeys";
 const roomsKey = (viewerId: string, companyId: string) => ["team-chat", viewerId, companyId, "rooms"] as const;
 const messagesKey = (viewerId: string, companyId: string, roomId: string) => ["team-chat", viewerId, companyId, roomId, "messages"] as const;
 
-function ErrorText({ error }: { error: Error | null }) {
-  return error ? <p role="alert" className="text-sm text-destructive">{error.message}</p> : null;
+function ErrorText({ error }: { error: unknown }) {
+  if (!error) return null;
+  return <p role="alert" className="text-sm text-destructive">{describeError(error).body}</p>;
 }
 
 function Conversation({ viewerId, companyId, room, contacts, canSend, onLeft }: { viewerId: string; companyId: string; room: TeamChatRoom; contacts: TeamChatContact[]; canSend: boolean; onLeft: () => Promise<void> }) {
   const queryClient = useQueryClient();
   const key = messagesKey(viewerId, companyId, room.id);
-  const latest = useQuery({ queryKey: key, queryFn: () => teamChatApi.messages(companyId, room.id), refetchInterval: 5000, retry: false });
+  const latest = useQuery({ queryKey: key, queryFn: () => teamChatApi.messages(companyId, room.id), refetchInterval: 5000 });
   const [older, setOlder] = useState<TeamChatMessage[]>([]);
   const [cursor, setCursor] = useState<string | null>();
   const [body, setBody] = useState("");
@@ -93,6 +95,7 @@ function Conversation({ viewerId, companyId, room, contacts, canSend, onLeft }: 
   // or 404 means access to the conversation ended, so hide them.
   const accessEnded = latest.error instanceof ApiError && [401, 403, 404].includes(latest.error.status);
   const loaded = Boolean(latest.data) && !accessEnded;
+  const showConversation = loaded || latest.isPending || (latest.data !== undefined && !accessEnded);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -105,8 +108,8 @@ function Conversation({ viewerId, companyId, room, contacts, canSend, onLeft }: 
   return <section aria-label={room.name} className="flex min-h-0 min-w-0 flex-col gap-3 p-4">
     <h2 className="truncate text-lg font-semibold">{room.name}</h2>
     <ErrorText error={latest.error} />
-    {(loaded || !latest.isError) && room.kind !== "dm" && <TeamChatRoomPeople scope={{ viewerId, companyId }} room={room} contacts={contacts} onLeft={onLeft} />}
-    {(loaded || !latest.isError) && <div ref={scrollArea} onScroll={() => {
+    {showConversation && room.kind !== "dm" && <TeamChatRoomPeople scope={{ viewerId, companyId }} room={room} contacts={contacts} onLeft={onLeft} />}
+    {showConversation && <div ref={scrollArea} onScroll={() => {
       const area = scrollArea.current;
       if (area) shouldFollow.current = area.scrollHeight - area.scrollTop - area.clientHeight < 64;
     }} className="min-h-32 max-h-(--sz-team-chat-history-max) flex-1 space-y-4 overflow-y-auto rounded-md border border-border p-3">
@@ -145,8 +148,8 @@ function CompanyTeamChat({ viewerId, companyId, panel }: { viewerId: string; com
   function setRoomId(id?: string) {
     navigate(id ? `${PEOPLE_CHAT_PATH}?room=${encodeURIComponent(id)}` : PEOPLE_CHAT_PATH);
   }
-  const contacts = useQuery({ queryKey: ["team-chat", viewerId, companyId, "contacts"], queryFn: () => teamChatApi.contacts(companyId), retry: false });
-  const rooms = useQuery({ queryKey: roomsKey(viewerId, companyId), queryFn: () => teamChatApi.rooms(companyId), refetchInterval: 8000, retry: false });
+  const contacts = useQuery({ queryKey: ["team-chat", viewerId, companyId, "contacts"], queryFn: () => teamChatApi.contacts(companyId) });
+  const rooms = useQuery({ queryKey: roomsKey(viewerId, companyId), queryFn: () => teamChatApi.rooms(companyId), refetchInterval: 8000 });
   const openDm = useAccountBoundMutation({
     mutationFn: (ids: string[]) => teamChatApi.openDm(companyId, ids),
     onSuccess: ({ id }) => opened(id),
@@ -178,7 +181,7 @@ function CompanyTeamChat({ viewerId, companyId, panel }: { viewerId: string; com
     {panel !== "conversation" && <section aria-label="People conversations" className="min-w-0 space-y-4 p-3">
       <header className="flex items-center justify-between gap-2">
         <h1 className="text-lg font-semibold">People</h1>
-        {!viewOnly && access.isSuccess && !rooms.isError && !contacts.isError && <Dialog open={open} onOpenChange={changeOpen}>
+        {!viewOnly && access.isSuccess && (rooms.data !== undefined || rooms.isPending) && (contacts.data !== undefined || contacts.isPending) && <Dialog open={open} onOpenChange={changeOpen}>
           <DialogTrigger asChild>
             <Button variant="outline" size="sm" aria-label="New conversation"><Plus aria-hidden="true" />New</Button>
           </DialogTrigger>
@@ -222,14 +225,14 @@ function CompanyTeamChat({ viewerId, companyId, panel }: { viewerId: string; com
       </header>
       <ErrorText error={rooms.error ?? contacts.error ?? access.error} />
       {viewOnly && <p className="text-sm text-muted-foreground">You have view-only access. You can read conversations you are in, but not send messages or start conversations.</p>}
-      {(rooms.data || !rooms.isError) && <nav aria-label="Direct messages" className="space-y-1">
+      {(rooms.data !== undefined || rooms.isPending) && <nav aria-label="Direct messages" className="space-y-1">
         <h2 className="text-sm font-medium text-muted-foreground">Direct messages</h2>
         {rooms.isPending && <p className="text-sm text-muted-foreground">Loading conversations…</p>}
         {rooms.data?.filter((room) => room.kind !== "channel").map((room) => <Button key={room.id} type="button" variant={room.id === roomId ? "secondary" : "ghost"} className="w-full justify-start" aria-pressed={room.id === roomId} onClick={() => setRoomId(room.id)}>
           <span className="truncate">{room.name}</span>
         </Button>)}
       </nav>}
-      {(rooms.data || !rooms.isError) && <nav aria-label="Channels" className="space-y-1">
+      {(rooms.data !== undefined || rooms.isPending) && <nav aria-label="Channels" className="space-y-1">
         <h2 className="text-sm font-medium text-muted-foreground">Channels</h2>
         {rooms.data?.filter((room) => room.kind === "channel").map((room) => <Button key={room.id} type="button" variant={room.id === roomId ? "secondary" : "ghost"} className="w-full justify-start" aria-pressed={room.id === roomId} onClick={() => setRoomId(room.id)}>
           <span className="truncate">#{room.name}</span>

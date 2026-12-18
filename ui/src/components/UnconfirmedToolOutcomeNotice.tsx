@@ -56,10 +56,11 @@ export function UnconfirmedToolOutcomeNotice({ issueId, companyId, refreshToken,
   const canConfirm = (accessView.kind === "ready" || accessView.kind === "stale")
     && canBoardResolveRecoveryAction(companyId, access.data);
 
-  if (list.isError && !list.data) {
+  const listView = useQueryView(list);
+  if (listView.kind === "error") {
     return (
       <InlineBanner tone="danger" compact className={className} title="Couldn’t check this task’s tool calls"
-        actions={<Button variant="outline" size="sm" onClick={() => void list.refetch()}>Try again</Button>}>
+        actions={<Button variant="outline" size="sm" onClick={() => listView.retry()}>Try again</Button>}>
         Paperclip couldn’t load tool calls that may need your confirmation.
       </InlineBanner>
     );

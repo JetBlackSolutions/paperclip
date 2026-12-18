@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CreateTeamChatRoom, TeamChatContact, TeamChatRoom } from "@paperclipai/shared";
 import { Button } from "@/components/ui/button";
 import { DialogFooter } from "@/components/ui/dialog";
+import { describeError } from "@/api/errors";
 import { teamChatApi } from "../api/team-chat";
 import { useAccountBoundMutation } from "../hooks/useAccountBoundMutation";
 
@@ -10,8 +11,9 @@ type Scope = { viewerId: string; companyId: string };
 const discoveryKey = ({ viewerId, companyId }: Scope) => ["team-chat", viewerId, companyId, "discover"] as const;
 const control = "w-full rounded-md border border-input bg-background p-2 text-base md:text-sm";
 
-function ErrorText({ error }: { error: Error | null }) {
-  return error ? <p role="alert" className="text-sm text-destructive">{error.message}</p> : null;
+function ErrorText({ error }: { error: unknown }) {
+  if (!error) return null;
+  return <p role="alert" className="text-sm text-destructive">{describeError(error).body}</p>;
 }
 
 export function TeamChatRoomControls({ scope, contacts, mode, onOpened, onBack }: {
@@ -26,7 +28,7 @@ export function TeamChatRoomControls({ scope, contacts, mode, onOpened, onBack }
   const [visibility, setVisibility] = useState<"company" | "private">("private");
   const [people, setPeople] = useState<string[]>([]);
   const discover = useQuery({
-    queryKey: discoveryKey(scope), queryFn: () => teamChatApi.discover(scope.companyId), enabled: mode === "browse", retry: false,
+    queryKey: discoveryKey(scope), queryFn: () => teamChatApi.discover(scope.companyId), enabled: mode === "browse",
   });
   async function opened(id: string) {
     await Promise.all([onOpened(id), cache.invalidateQueries({ queryKey: discoveryKey(scope) })]);
@@ -44,7 +46,7 @@ export function TeamChatRoomControls({ scope, contacts, mode, onOpened, onBack }
       <ErrorText error={discover.error ?? join.error} />
       {discover.isPending && <p className="text-sm text-muted-foreground">Loading channels…</p>}
       {discover.isSuccess && discover.data.length === 0 && <p className="text-sm text-muted-foreground">No other company channels to join.</p>}
-      {!discover.isError && discover.data?.map((channel) => <div key={channel.id} className="flex items-center justify-between gap-2">
+      {discover.data?.map((channel) => <div key={channel.id} className="flex items-center justify-between gap-2">
         <span className="truncate text-sm">#{channel.name}</span>
         <Button type="button" size="sm" variant="outline" aria-label={`Join #${channel.name}`} disabled={join.isPending} onClick={() => join.mutate(channel.id)}>Join</Button>
       </div>)}
@@ -103,7 +105,7 @@ export function TeamChatRoomPeople({ scope, room, contacts, onLeft }: {
   const key = ["team-chat", scope.viewerId, scope.companyId, room.id, "members"] as const;
   const members = useQuery({
     queryKey: key, queryFn: () => teamChatApi.members(scope.companyId, room.id),
-    enabled: open, retry: false, refetchInterval: open ? 8000 : false,
+    enabled: open, refetchInterval: open ? 8000 : false,
   });
   const memberIds = useMemo(() => new Set(members.data?.members.map((member) => member.userId)), [members.data]);
   const add = useAccountBoundMutation({
@@ -126,12 +128,12 @@ export function TeamChatRoomPeople({ scope, room, contacts, onLeft }: {
     <div className="mt-3 space-y-3">
       <p className="text-sm text-muted-foreground">{room.visibility === "company" ? "Company members can find and join." : "Only invited people can open this conversation."}</p>
       <ErrorText error={members.error ?? add.error ?? remove.error} />
-      {!members.isError && members.data?.members.map((member) => <div key={member.userId} className="flex items-center justify-between gap-2">
+      {members.data?.members.map((member) => <div key={member.userId} className="flex items-center justify-between gap-2">
         <span className="truncate text-sm">{member.name}</span>
         {members.data?.canManage && member.userId !== scope.viewerId && <Button type="button" size="sm" variant="outline"
           aria-label={`Remove ${member.name}`} disabled={remove.isPending} onClick={() => remove.mutate(member.userId)}>Remove</Button>}
       </div>)}
-      {!members.isError && members.data?.canManage && <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => {
+      {members.data?.canManage && <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => {
         event.preventDefault();
         if (invite && !add.isPending) add.mutate(invite);
       }}>
@@ -143,7 +145,7 @@ export function TeamChatRoomPeople({ scope, room, contacts, onLeft }: {
         </select>
         <Button type="submit" size="sm" disabled={!invite || add.isPending}>Add</Button>
       </form>}
-      {!members.isError && members.data?.canLeave && <Button type="button" variant="outline" size="sm" disabled={remove.isPending} onClick={() => remove.mutate(scope.viewerId)}>Leave conversation</Button>}
+      {members.data?.canLeave && <Button type="button" variant="outline" size="sm" disabled={remove.isPending} onClick={() => remove.mutate(scope.viewerId)}>Leave conversation</Button>}
     </div>
   </details>;
 }
