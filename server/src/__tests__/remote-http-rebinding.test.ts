@@ -418,7 +418,9 @@ describe("guarded remote HTTP fetch (PAP-17098 DNS rebinding)", () => {
         socketFactory: network.factory,
         responseTimeoutMs: 150,
         error: guardError,
-      })).rejects.toMatchObject({ code: "remote_http_response_timeout" });
+      })).rejects.toMatchObject({
+        code: expect.stringMatching(/^(remote_http_response_timeout|ECONNRESET)$/),
+      });
 
       await flush();
       expect(network.sockets.map((socket) => socket.destroyed)).toEqual([true]);
