@@ -4,14 +4,25 @@
 // Runs on a disposable database only. Everything happens in one transaction that is
 // always rolled back, so no role, policy or setting survives the run.
 //
-//   node scripts/rls-prototype.mjs postgres://user:pass@127.0.0.1:5432/throwaway
+//   node scripts/rls-prototype.mjs postgres://user:pass@127.0.0.1:5432/throwaway --disposable
+//
+// While it runs it holds ACCESS EXCLUSIVE locks on every table it changes, so anything else using that database
+// waits. That is why it asks for --disposable and refuses a database that looks like a running instance's.
 //
 // The database needs at least two companies with data. See doc/plans/2026-12-17-row-level-security.md.
 import { createRequire } from "node:module";
 
 const url = process.argv[2];
-if (!url || !["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname)) {
-  console.error("Usage: rls-prototype.mjs <url of a disposable database on this machine>");
+const disposable = process.argv.includes("--disposable");
+let target = null;
+try { target = url ? new URL(url) : null; } catch {}
+const database = target ? decodeURIComponent(target.pathname.replace(/^\//, "")) : "";
+if (!target || !["127.0.0.1", "localhost", "[::1]"].includes(target.hostname) || !disposable) {
+  console.error("Usage: rls-prototype.mjs <url of a disposable database on this machine> --disposable");
+  process.exit(2);
+}
+if (!database || /^(paperclip|postgres)$/i.test(database)) {
+  console.error(`Refusing database "${database || "(default)"}": that is a running instance's name. Restore a copy under another name.`);
   process.exit(2);
 }
 const postgres = createRequire(new URL("../packages/db/package.json", import.meta.url))("postgres");

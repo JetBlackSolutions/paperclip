@@ -3207,17 +3207,20 @@ export async function canActorReadRoutine(db: Db | DbTransaction, actor: Authori
 
 /** Ids of the given tasks that this actor may read. Privacy only: callers still check that a task exists. */
 export async function readableIssueIds(db: Db | DbTransaction, actor: AuthorizationActor, companyId: string, issueIds: string[]) {
-  if (issueIds.length === 0 || await actorReadsAllWork(db, actor)) return new Set(issueIds);
+  if (issueIds.length === 0) return new Set<string>();
+  // Someone who reads all work still reads only this company's: the company filter always applies.
+  const privacy = await actorReadsAllWork(db, actor) ? undefined : await issueReadSqlCondition(db, actor);
   const rows = await db.select({ id: issues.id }).from(issues)
-    .where(and(eq(issues.companyId, companyId), inArray(issues.id, issueIds), await issueReadSqlCondition(db, actor)));
+    .where(and(eq(issues.companyId, companyId), inArray(issues.id, issueIds), privacy));
   return new Set(rows.map((row) => row.id));
 }
 
 /** Ids of the given projects that this actor may read. Privacy only, as above. */
 export async function readableProjectIds(db: Db | DbTransaction, actor: AuthorizationActor, companyId: string, projectIds: string[]) {
-  if (projectIds.length === 0 || await actorReadsAllWork(db, actor)) return new Set(projectIds);
+  if (projectIds.length === 0) return new Set<string>();
+  const privacy = await actorReadsAllWork(db, actor) ? undefined : await projectReadSqlCondition(db, actor);
   const rows = await db.select({ id: projects.id }).from(projects)
-    .where(and(eq(projects.companyId, companyId), inArray(projects.id, projectIds), await projectReadSqlCondition(db, actor)));
+    .where(and(eq(projects.companyId, companyId), inArray(projects.id, projectIds), privacy));
   return new Set(rows.map((row) => row.id));
 }
 

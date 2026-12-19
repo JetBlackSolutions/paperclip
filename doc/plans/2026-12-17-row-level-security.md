@@ -11,8 +11,8 @@ even where they exist.
 
 ## What was measured
 
-`scripts/rls-prototype.mjs` runs against a disposable database with two or more populated
-companies. In one transaction, always rolled back, it creates a restricted role, adds a
+`scripts/rls-prototype.mjs <url> --disposable` runs against a disposable database on this machine with two or
+more populated companies (it refuses the names `paperclip` and `postgres`, and holds table locks while it runs). In one transaction, always rolled back, it creates a restricted role, adds a
 company policy to every table with a `company_id` column, and tries to break it.
 
 - 357 tables: 314 require `company_id`, 7 allow it to be null, 36 have none.

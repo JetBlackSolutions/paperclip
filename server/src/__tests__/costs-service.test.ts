@@ -108,6 +108,8 @@ const mockBudgetService = vi.hoisted(() => ({
 }));
 const mockAccessService = vi.hoisted(() => ({
   decide: vi.fn(),
+  // Budget changes that settle a hard stop's approval need the decision right (routes/budget-decisions.ts).
+  canDecideApprovals: vi.fn(async () => true),
 }));
 
 function registerModuleMocks() {

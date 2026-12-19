@@ -15,6 +15,7 @@ import { logActivity } from "../services/activity-log.js";
 import { setProjectExecutionPause } from "../services/project-execution-pause.js";
 import { z } from "zod";
 import type { Db } from "@paperclipai/db";
+import { budgetDecisionGuard } from "./budget-decisions.js";
 import {
   budgetExecutionControlSchema,
   createCostEventSchema,
@@ -96,6 +97,8 @@ export function costRoutes(
   const agents = agentService(db);
   const issues = issueService(db);
   const access = accessService(db);
+
+  const assertMayDecideBudgetApprovals = budgetDecisionGuard(db);
 
   function costReaderActor(req: Parameters<typeof assertCompanyAccess>[0], companyId: string) {
     assertBoard(req);
@@ -416,6 +419,7 @@ export function costRoutes(
       assertBoard(req);
       const companyId = req.params.companyId as string;
       assertCompanyAccess(req, companyId);
+      if (!(await assertMayDecideBudgetApprovals(req, res, companyId, { scopeType: req.body.scopeType, scopeId: req.body.scopeId }))) return;
       const summary = await budgets.upsertPolicy(companyId, req.body, req.actor.userId ?? "board");
       res.json(summary);
     },
@@ -429,6 +433,7 @@ export function costRoutes(
       const companyId = req.params.companyId as string;
       const incidentId = req.params.incidentId as string;
       assertCompanyAccess(req, companyId);
+      if (!(await assertMayDecideBudgetApprovals(req, res, companyId, { incidentId }))) return;
       const actorUserId = req.actor.userId ?? "board";
       // A hard stop is the budget owner's card. When someone else raises or
       // keeps the limit, read that before the incident closes, so the owner
@@ -457,6 +462,7 @@ export function costRoutes(
     assertBoard(req);
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (!(await assertMayDecideBudgetApprovals(req, res, companyId, { scopeType: "company", scopeId: companyId }))) return;
     await budgets.upsertPolicy(
       companyId,
       {
@@ -478,6 +484,7 @@ export function costRoutes(
     if (!agent) return;
 
     assertBoard(req);
+    if (!(await assertMayDecideBudgetApprovals(req, res, agent.companyId, { scopeType: "agent", scopeId: agent.id }))) return;
 
     await budgets.upsertPolicy(
       agent.companyId,

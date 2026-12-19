@@ -1,4 +1,5 @@
 import { resolveLoginEnvironmentTarget } from "../services/login-environment.js";
+import { budgetDecisionGuard } from "./budget-decisions.js";
 import { supportsUnscopedHeartbeat } from "../services/heartbeat-policy.js";
 import { checkAgentProtectedEnvironmentKeys } from "../services/protected-environment-keys.js";
 import { assertProviderApiPlacementPolicy, managedCursorApiDefaultEnabled, resolveProviderApiPlacement } from "../services/native-runtime/provider-api-placement.js";
@@ -623,6 +624,7 @@ export function agentRoutes(
   const svc = agentService(db, { cancelWorkForScope: scope => heartbeat.cancelBudgetScopeWork(scope) });
   const svcLifecycle = createAgentLifecycle(db, { cancelWorkForScope: scope => heartbeat.cancelBudgetScopeWork(scope) });
   const access = accessService(db);
+  const assertMayDecideBudgetApprovals = budgetDecisionGuard(db);
   const approvalsSvc = approvalService(db);
   const budgets = budgetService(db);
   const environmentsSvc = environmentService(db);
@@ -4438,6 +4440,7 @@ export function agentRoutes(
     }
     if (typeof rollbackConfig.budgetMonthlyCents === "number" && rollbackConfig.budgetMonthlyCents !== existing.budgetMonthlyCents) {
       assertBoard(req, agentBudgetPage(existing.id));
+      if (!(await assertMayDecideBudgetApprovals(req, res, existing.companyId, { scopeType: "agent", scopeId: existing.id }))) return;
     }
     assertProviderTraceSettingTransition(
       req,
@@ -5689,6 +5692,7 @@ export function agentRoutes(
     // so PATCH is never a way around it.
     if (hasOwn(req.body as object, "budgetMonthlyCents") && req.body.budgetMonthlyCents !== existing.budgetMonthlyCents) {
       assertBoard(req, agentBudgetPage(existing.id));
+      if (!(await assertMayDecideBudgetApprovals(req, res, existing.companyId, { scopeType: "agent", scopeId: existing.id }))) return;
     }
 
     if (hasOwn(req.body as object, "permissions")) {
@@ -6198,6 +6202,15 @@ export function agentRoutes(
       return;
     }
     await assertBoardCanTerminateAgent(req, existing);
+    // Terminating an agent that is still waiting for approval rejects its hire: that is deciding the approval.
+    if (existing.status === "pending_approval" && !(req.actor.type === "board" && req.actor.source === "local_implicit")
+      && !(await access.canDecideApprovals(existing.companyId, req.actor.userId))) {
+      res.status(403).json({
+        error: "approval_decision_not_allowed",
+        message: "Only an owner, or an admin or operator an owner has allowed, can decide approvals.",
+      });
+      return;
+    }
 
     const agent = existing.status === "pending_approval"
       ? (await approvalsSvc.rejectHire(id, req.actor.userId ?? "board"))?.agent

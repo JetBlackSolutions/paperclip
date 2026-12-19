@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { budgetDecisionGuard } from "./budget-decisions.js";
 import express, { Router, type NextFunction, type Request, type Response } from "express";
 import multer from "multer";
 import { and, count as countFn, eq } from "drizzle-orm";
@@ -277,6 +278,7 @@ export interface CompanyRoutesOptions {
 }
 
 export function companyRoutes(db: Db, storage?: StorageService, options?: CompanyRoutesOptions) {
+  const assertMayDecideBudgetApprovals = budgetDecisionGuard(db);
   const router = Router();
   const importTransferSpoolRoot =
     options?.importTransferSpoolRoot ?? resolveDefaultImportTransferSpoolRoot();
@@ -1271,6 +1273,8 @@ export function companyRoutes(db: Db, storage?: StorageService, options?: Compan
       res.status(404).json({ error: "Company not found" });
       return;
     }
+    if (body.budgetMonthlyCents !== undefined && body.budgetMonthlyCents !== existingCompany.budgetMonthlyCents
+      && !(await assertMayDecideBudgetApprovals(req, res, companyId, { scopeType: "company", scopeId: companyId }))) return;
 
     // PAP-749 task 1d-lite: ownerless cards route to the default decision owner,
     // so it must be a person who is an active member of this company.
