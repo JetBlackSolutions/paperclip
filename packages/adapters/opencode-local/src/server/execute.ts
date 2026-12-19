@@ -337,7 +337,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   const offeredRuntimeMcpServers = ctx.runtimeMcp?.getServers() ?? [];
   const runtimeMcpServers = executionTargetIsRemote ? [] : offeredRuntimeMcpServers;
   const preparedRuntimeConfig = await prepareOpenCodeRuntimeConfig({
-    env, config,
+    env,
+    config,
+    useSourceGlobalPaths: !executionTargetIsRemote,
     sandboxToolOomPreference: executionTarget?.kind === "remote" && executionTarget.transport === "sandbox",
     mcpServers: runtimeMcpServers,
   });
@@ -809,8 +811,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
             // Mark the closing reply so the server posts it. Without the mark the
             // server sees `summary`, which also holds narration written before
             // tool calls, and cannot tell whether it is an answer.
-            ...((synthesizedExitCode ?? 0) === 0 && !attempt.proc.signal && attempt.parsed.finalResponse
-              ? { finalResponseDisposition: "final", finalResponse: attempt.parsed.finalResponse }
+            ...((synthesizedExitCode ?? 0) === 0 && !attempt.proc.signal && attempt.parsed.finalResponseText
+              ? { finalResponse: { disposition: "final", text: attempt.parsed.finalResponseText } }
               : {}),
           },
           summary: attempt.parsed.summary,

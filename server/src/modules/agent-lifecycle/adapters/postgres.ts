@@ -127,6 +127,16 @@ async function changeLockedAgent(tx: Db, effects: LifecycleEffects, agent: Lifec
     agent.lifecycleRequiredPluginIds.some(id => !agent.lifecycleOperation!.completedPluginIds.includes(id)))) return null;
   if (command === "retry") {
     transition(agent.lifecycleState, command);
+    if (options.responsibleUserId && !agent.lifecycleOperation?.responsibleUserId) {
+      await effects.notifyWork(tx);
+      const [restarted] = await tx.update(agents).set({ lifecycleError: null, lifecycleVersion: agent.lifecycleVersion + 1,
+        lifecycleOperation: { ...agent.lifecycleOperation, id: randomUUID(), responsibleUserId: options.responsibleUserId,
+          hostComplete: false, completedPluginIds: [], attempts: 0, leaseOwner: undefined, leaseUntil: undefined, leaseHolder: undefined,
+          retryAt: undefined, retryRequired: undefined, verificationFailures: undefined, waitingForSignal: undefined, recheckRequested: undefined },
+        updatedAt: new Date(),
+      }).where(eq(agents.id, agent.id)).returning();
+      return restarted;
+    }
     if (agent.lifecycleOperation?.leaseUntil && Date.parse(agent.lifecycleOperation.leaseUntil) > Date.now()) {
       await effects.notifyWork(tx);
       const [requested] = await tx.update(agents).set({ lifecycleOperation:
