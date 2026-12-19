@@ -173,7 +173,7 @@ import type { AdapterAuthSignal, AdapterAuthSignalResponse, CodexAccountBindingC
 import { adapterSettingsService } from "../services/adapter-settings.js";
 import { skillVersionSelectionMap } from "../services/runtime-skill-selections.js";
 import { isFixedClaudeOAuthBinding, secretService } from "../services/secrets.js";
-import { authorizationDeniedDetails, issueReadSqlCondition, readableIssueIds } from "../services/authorization.js";
+import { actorReadsAllWork, authorizationDeniedDetails, issueReadSqlCondition, readableIssueIds } from "../services/authorization.js";
 import { providerTraceStore } from "../services/provider-trace-store.js";
 import { AGENT_TERMINATED_STOP_REASON } from "../services/governance-pause-stop.js";
 import {
@@ -8091,6 +8091,8 @@ export function agentRoutes(
 
   /** Company access is not enough: private tasks answer like missing ones. */
   async function assertTaskReadable(req: Request, res: Response, issue: { id: string; companyId: string }) {
+    // The issue was already found in a company this actor may open; someone who reads all work needs no second query.
+    if (await actorReadsAllWork(db, req.actor)) return true;
     if ((await readableIssueIds(db, req.actor, issue.companyId, [issue.id])).size) return true;
     res.status(404).json({ error: "Issue not found" });
     return false;

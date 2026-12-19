@@ -62,6 +62,7 @@ const mockBuiltInAgentService = vi.hoisted(() => ({
 
 const mockAccessService = vi.hoisted(() => ({
   canUser: vi.fn(),
+  canDecideApprovals: vi.fn(),
   decide: vi.fn(),
   decideReads: vi.fn(),
   hasPermission: vi.fn(),
@@ -2730,6 +2731,9 @@ describe("agent permission routes", () => {
     expect(mockBudgetService.upsertPolicy).not.toHaveBeenCalled();
   });
   it("budget authority: forwards the actual board identity on legacy updates", async () => {
+    // A budget change can settle a hard stop's approval, so this operator holds the decision right; the guard's
+    // refusal paths are covered with real incidents in the budget decision tests.
+    mockAccessService.canDecideApprovals.mockResolvedValue(true);
     const app = createApp({ type: "board", userId: "operator-user", source: "session", companyIds: [companyId] });
     const response = await requestApp(app, url => request(url).patch(`/api/agents/${agentId}`).send({ budgetMonthlyCents: 5000 }));
     expect(response.status).toBe(200);

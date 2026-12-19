@@ -687,8 +687,9 @@ export function approvalRoutes(
       res.status(403).json({ error: "Board user context required" });
       return;
     }
+    // A hire is never withdrawn here (the cancel below answers 422 and changes nothing), so that answer comes first.
     // Withdrawing a request is its requester's call; anyone else who closes it is deciding it.
-    if (target.requestedByUserId !== req.actor.userId && !(await assertCanDecide(req, res, target.companyId))) return;
+    if (target.type !== "hire_agent" && target.requestedByUserId !== req.actor.userId && !(await assertCanDecide(req, res, target.companyId))) return;
     const { approval } = await cancelApprovalAndNotify({
       db, heartbeat, approvalId: id, userId: req.actor.userId, reason: req.body.reason,
     });
