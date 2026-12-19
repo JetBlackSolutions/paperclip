@@ -58,6 +58,7 @@ function callbacks(db: Db) {
     parseHeartbeatPolicy: vi.fn<HeartbeatSchedulingDependencies["parseHeartbeatPolicy"]>(() => timerPolicy),
     nextTimerHeartbeatAt: vi.fn<HeartbeatSchedulingDependencies["nextTimerHeartbeatAt"]>(async agent => new Date(agent.lastHeartbeatAt ?? agent.createdAt).getTime() + 60_000),
     claimDueTimerHeartbeat: vi.fn<HeartbeatSchedulingDependencies["claimDueTimerHeartbeat"]>(async () => ({ wasFirstHeartbeat: true })),
+    startNextQueuedRunForAgent: vi.fn<HeartbeatSchedulingDependencies["startNextQueuedRunForAgent"]>(async () => []),
   } satisfies HeartbeatSchedulingDependencies;
 }
 

@@ -1365,6 +1365,17 @@ export function heartbeatService(
       return dotRunnerBroker(db).canStartNewWork(agent.companyId, agent.id,
         readNonEmptyString(agent.adapterConfig.externalBindingId) ?? "");
     },
+    externalBotConnectionReady: async agent => {
+      if (agent.adapterType !== "paperclip_runner" || agent.adapterConfig.provider !== "grok_bot") return true;
+      const aiConnection = aiRuntimeConnectionBindingSchema.safeParse(agent.runtimeConfig?.aiConnection);
+      if (aiConnection.success && aiConnection.data.mode === "router") return true;
+      return dotRunnerBroker(db).connectionReadyForNewWork(agent.companyId, agent.id,
+        readNonEmptyString(agent.adapterConfig.externalBindingId) ?? "", "grok_bot");
+    },
+    externalBotConnectionUnreadyReason: agent => dotRunnerBroker(db).connectionUnreadyBlockReason(agent.companyId, agent.id,
+      readNonEmptyString(agent.adapterConfig.externalBindingId) ?? "", "grok_bot"),
+    externalBotNewWorkBlockReason: agent => dotRunnerBroker(db).newWorkBlockReason(agent.companyId, agent.id,
+      readNonEmptyString(agent.adapterConfig.externalBindingId) ?? "", "grok_bot"),
     applyWakeQueuePostCommitEffects,
     setRunStatusFromLive,
     setWakeupStatus,
@@ -1721,6 +1732,7 @@ export function heartbeatService(
     parseHeartbeatPolicy,
     nextTimerHeartbeatAt,
     claimDueTimerHeartbeat,
+    startNextQueuedRunForAgent,
   });
 
   const {

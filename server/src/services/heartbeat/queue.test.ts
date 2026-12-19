@@ -4,13 +4,15 @@ import { claimNativeSessionResumptions } from "../native-runtime/native-finaliza
 import type { Db } from "@paperclipai/db";
 import { authUsers, agents, agentTaskSessions, agentWakeupRequests, budgetIncidents, budgetPolicies, caseHandoffs, cases, chatCompletionDeliveries, companies, companyMemberships, costEvents, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, environmentLeases, heartbeatRuns, issueComments, issueRecoveryActions, issueThreadInteractions, issues, nativeRunFinalizations, routines, routineRuns } from "@paperclipai/db";
 import { eq, inArray, sql } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, afterEach } from "vitest";
 import { resolveExternalTestDatabaseUrl } from "../../__tests__/helpers/external-test-database.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
 import { createFreshIssueRunStore, createPostgresWakeQueueAdapter, createWakeAdmissionWriter } from "../../modules/wake-queue/adapters/postgres.js";
 import { createReleaseIssueExecution } from "../../modules/wake-queue/application/use-cases.js";
 import { closeProcessRunAdmission, resetProcessRunAdmissionForTests } from "./run-admission.js";
-import { createHeartbeatQueue, DEFERRED_WAKE_CONTEXT_KEY, notifyOtherAgentsQueuedOnSettledIssue, shouldDeferFollowupWakeForSameIssue, shouldQueueFollowupForRunningIssueWake, type HeartbeatQueueDependencies } from "./queue.js";
+import { createHeartbeatQueue, EXTERNAL_AGENT_WAIT_KEY, EXTERNAL_BOT_START_WAIT_MS, DEFERRED_WAKE_CONTEXT_KEY, notifyOtherAgentsQueuedOnSettledIssue, shouldDeferFollowupWakeForSameIssue, shouldQueueFollowupForRunningIssueWake, readExternalAgentWaitStartedAtMs, type HeartbeatQueueDependencies } from "./queue.js";
+import { createHeartbeatScheduling, type HeartbeatSchedulingDependencies } from "./scheduling.js";
+import { createHeartbeatRunPreparation } from "./run-preparation.js";
 import { createWakeQueue } from "../../modules/wake-queue/index.js";
 import { enrichWakeContextSnapshot, mergeCoalescedContextSnapshot } from "./run-preparation.js";
 import { withQueuedCommentIdsInWakePayload, withQueuedCommentIdsInRunContext } from "../issue-queued-comment-queue.js";
@@ -1494,7 +1496,7 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
   it.each(["direct", "batch"] as const)("keeps fresh work queued across a held external connection on the %s path", async path => {
     const { run, agent, issue, wake } = await fixture("queued");
     await db.update(heartbeatRuns).set({ responsibleUserId: "queue-test-user" }).where(eq(heartbeatRuns.id, run.id));
-    const deps = { ...callbacks(db), canStartNewExternalBotWork: vi.fn(async () => false) };
+    const deps = { ...callbacks(db), canStartNewExternalBotWork: vi.fn(async () => false), externalBotConnectionReady: vi.fn(async () => false) };
     deps.getAgent.mockResolvedValue({ ...agent, adapterType: "paperclip_runner", adapterConfig: { provider: "grok_bot" } });
     const queue = createHeartbeatQueue(db, deps);
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -1508,13 +1510,188 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     expect(deps.setRunStatusFromLive).not.toHaveBeenCalled();
   });
 
+  describe("new work for an external bot that is not ready", () => {
+    const later = () => vi.spyOn(Date, "now").mockReturnValue(Date.now() + EXTERNAL_BOT_START_WAIT_MS + 1_000);
+    afterEach(() => { vi.restoreAllMocks(); });
+    // Typed mocks only: spreading a Partial<HeartbeatQueueDependencies> here would widen every
+    // dependency to "mock or real function" and hide the mock methods the tests call.
+    function externalUnreadyMocks() {
+      const reason = "Grok Bot requires a verified routine round trip.";
+      return {
+        canStartNewExternalBotWork: vi.fn<HeartbeatQueueDependencies["canStartNewExternalBotWork"]>(async () => false),
+        externalBotConnectionReady: vi.fn<HeartbeatQueueDependencies["externalBotConnectionReady"]>(async () => false),
+        externalBotConnectionUnreadyReason: vi.fn<NonNullable<HeartbeatQueueDependencies["externalBotConnectionUnreadyReason"]>>(async () => reason),
+        externalBotNewWorkBlockReason: vi.fn<NonNullable<HeartbeatQueueDependencies["externalBotNewWorkBlockReason"]>>(async () => reason),
+      };
+    }
+    async function unready() {
+      const { run, agent } = await fixture("queued");
+      await db.update(heartbeatRuns).set({ responsibleUserId: "queue-test-user" }).where(eq(heartbeatRuns.id, run.id));
+      const deps = { ...callbacks(db), ...externalUnreadyMocks() };
+      deps.getAgent.mockResolvedValue({ ...agent, adapterType: "paperclip_runner", adapterConfig: { provider: "grok_bot" } });
+      return { run, agent, deps, queue: createHeartbeatQueue(db, deps) };
+    }
+    async function unreadyWithIssue() {
+      const { run, agent, issue, company } = await fixture("queued");
+      await db.update(issues).set({ executionRunId: null, executionLockedAt: null }).where(eq(issues.id, issue.id));
+      await db.update(heartbeatRuns).set({ responsibleUserId: "queue-test-user" }).where(eq(heartbeatRuns.id, run.id));
+      const deps = { ...callbacks(db), ...externalUnreadyMocks() };
+      deps.externalBotConnectionUnreadyReason.mockResolvedValue(null);
+      deps.externalBotNewWorkBlockReason.mockResolvedValue(null);
+      deps.getAgent.mockResolvedValue({ ...agent, adapterType: "paperclip_runner", adapterConfig: { provider: "grok_bot" } });
+      return { run, agent, issue, company, deps, queue: createHeartbeatQueue(db, deps) };
+    }
+
+    it("ends with the reason once the bot has stayed unready past the wait", async () => {
+      const { run, agent, deps, queue } = await unready();
+      expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+      expect(deps.cancelRunInternal).not.toHaveBeenCalled();
+      later();
+      expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+      expect(deps.cancelRunInternal).toHaveBeenCalledExactlyOnceWith(run.id,
+        expect.stringMatching(/^Not started: the external agent was not ready to take new work for 30 minutes\. Grok Bot requires a verified routine round trip\. Repair its connection/),
+        { errorCode: "external_agent_not_ready" });
+      expect(deps.executeRun).not.toHaveBeenCalled();
+    });
+
+    it("counts the wait from when the bot was first seen unready, not from the run's age", async () => {
+      const { run, agent, deps, queue } = await unready();
+      await db.update(heartbeatRuns).set({ createdAt: new Date(Date.now() - 3 * EXTERNAL_BOT_START_WAIT_MS) }).where(eq(heartbeatRuns.id, run.id));
+      expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+      expect(deps.cancelRunInternal).not.toHaveBeenCalled();
+    });
+
+    it("keeps the wait start across a server restart", async () => {
+      const { run, agent, deps, queue } = await unready();
+      expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+      const [stamped] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
+      expect(stamped.resultJson).toHaveProperty(EXTERNAL_AGENT_WAIT_KEY);
+      later();
+      const restarted = createHeartbeatQueue(db, deps);
+      expect(await restarted.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+      expect(deps.cancelRunInternal).toHaveBeenCalledOnce();
+    });
+
+    it("starts no wait for a run that is still waiting on another task", async () => {
+      const { run, agent, issue, deps, queue } = await unreadyWithIssue();
+      deps.issuesSvc.listDependencyReadiness.mockResolvedValue(new Map([[issue.id, { isDependencyReady: false } as never]]));
+      expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+      later();
+      expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+      expect(deps.cancelRunInternal).not.toHaveBeenCalled();
+      const [current] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
+      expect(current.resultJson ?? {}).not.toHaveProperty(EXTERNAL_AGENT_WAIT_KEY);
+    });
+
+    it("tries again on the next pass when ending the run fails", async () => {
+      const { run, agent, deps, queue } = await unready();
+      expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+      later();
+      deps.cancelRunInternal.mockRejectedValueOnce(new Error("database restarting"));
+      expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+      expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+      expect(deps.cancelRunInternal).toHaveBeenCalledTimes(2);
+      expect(deps.cancelRunInternal).toHaveBeenLastCalledWith(run.id, expect.any(String), { errorCode: "external_agent_not_ready" });
+    });
+
+    it("clears the wait when the bot is ready again", async () => {
+      const { run, agent, deps, queue } = await unready();
+      expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+      deps.externalBotConnectionReady.mockResolvedValue(true);
+      deps.canStartNewExternalBotWork.mockResolvedValue(true);
+      await queue.startNextQueuedRunForAgent(agent.id);
+      const [current] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
+      expect(current.resultJson ?? {}).not.toHaveProperty(EXTERNAL_AGENT_WAIT_KEY);
+    });
+
+    it("keeps the work when the bot is repaired before the run is ended", async () => {
+      const { run, agent, deps, queue } = await unready();
+      expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+      later();
+      deps.externalBotConnectionReady.mockResolvedValueOnce(false).mockResolvedValue(true);
+      deps.canStartNewExternalBotWork.mockResolvedValueOnce(false).mockResolvedValue(true);
+      expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+      expect(deps.cancelRunInternal).not.toHaveBeenCalled();
+      expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id)))[0].status).toBe("queued");
+    });
+
+    it("does not park a connected-but-busy bot in unready-wait", async () => {
+      const { run, agent } = await fixture("queued");
+      await db.update(heartbeatRuns).set({ responsibleUserId: "queue-test-user" }).where(eq(heartbeatRuns.id, run.id));
+      // Connected, but `canStartNewExternalBotWork` stays false: the bot already has an assignment.
+      const deps = { ...callbacks(db), ...externalUnreadyMocks() };
+      deps.externalBotConnectionReady.mockResolvedValue(true);
+      deps.getAgent.mockResolvedValue({ ...agent, adapterType: "paperclip_runner", adapterConfig: { provider: "grok_bot" } });
+      const queue = createHeartbeatQueue(db, deps);
+      expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+      later();
+      expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+      // The busy gate ends each pass before it reads dependencies or tries a claim.
+      expect(deps.canStartNewExternalBotWork).toHaveBeenCalledTimes(2);
+      expect(deps.issuesSvc.listDependencyReadiness).not.toHaveBeenCalled();
+      expect(deps.executeRun).not.toHaveBeenCalled();
+      expect(deps.cancelRunInternal).not.toHaveBeenCalled();
+      const [current] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
+      expect(current.resultJson ?? {}).not.toHaveProperty(EXTERNAL_AGENT_WAIT_KEY);
+    });
+
+    it("stores the wait start as an epoch millisecond", async () => {
+      const started = Date.now();
+      const { run, agent, queue } = await unready();
+      await queue.startNextQueuedRunForAgent(agent.id);
+      const [current] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
+      expect(typeof (current.resultJson as Record<string, unknown>)[EXTERNAL_AGENT_WAIT_KEY]).toBe("number");
+      expect(readExternalAgentWaitStartedAtMs(current.resultJson)).toBeGreaterThanOrEqual(started);
+    });
+
+    it("ends the run on the scheduled timer wake after the wait elapses", async () => {
+      const { run, agent, deps, queue } = await unready();
+      await db.update(agents).set({ adapterType: "paperclip_runner", adapterConfig: { provider: "grok_bot" } }).where(eq(agents.id, agent.id));
+      await queue.startNextQueuedRunForAgent(agent.id);
+      const dueAt = new Date(Date.now() + EXTERNAL_BOT_START_WAIT_MS + 1_000);
+      const dueNow = vi.spyOn(Date, "now").mockReturnValue(dueAt.getTime());
+      const preparation = createHeartbeatRunPreparation(db);
+      const promote = vi.fn(async () => {
+        await queue.startNextQueuedRunForAgent(agent.id);
+        return [];
+      });
+      const scheduling = createHeartbeatScheduling(db, {
+        getRun: deps.getRun,
+        getAgent: deps.getAgent,
+        getWorktreeExecutionCutoff: deps.getWorktreeExecutionCutoff,
+        getSchedulingSuppression: deps.getSchedulingSuppression,
+        toAgentOrgRow: preparation.toAgentOrgRow,
+        groupAgentOrgRowsByCompany: preparation.groupAgentOrgRowsByCompany,
+        // Scheduling reads a different slice of the issue service than the queue does.
+        issuesSvc: {
+          listReviewAttention: vi.fn<HeartbeatSchedulingDependencies["issuesSvc"]["listReviewAttention"]>(async () => new Map()),
+          create: vi.fn<HeartbeatSchedulingDependencies["issuesSvc"]["create"]>(),
+        },
+        scheduleBoundedRetryForRun: vi.fn(),
+        enqueueWakeup: vi.fn(),
+        parseHeartbeatPolicy: queue.parseHeartbeatPolicy,
+        nextTimerHeartbeatAt: queue.nextTimerHeartbeatAt,
+        claimDueTimerHeartbeat: queue.claimDueTimerHeartbeat,
+        startNextQueuedRunForAgent: promote,
+      });
+      try {
+        await scheduling.tickAgentTimers(dueAt);
+        expect(promote).toHaveBeenCalledWith(agent.id);
+        expect(deps.cancelRunInternal).toHaveBeenCalledOnce();
+      } finally {
+        dueNow.mockRestore();
+      }
+    });
+  });
+
   it("admits the same queued input after the external connection is repaired", async () => {
     const { run, agent } = await fixture("queued");
     await db.update(heartbeatRuns).set({ responsibleUserId: "queue-test-user" }).where(eq(heartbeatRuns.id, run.id));
-    const deps = { ...callbacks(db), canStartNewExternalBotWork: vi.fn(async () => false) };
+    const deps = { ...callbacks(db), canStartNewExternalBotWork: vi.fn(async () => false), externalBotConnectionReady: vi.fn(async () => false) };
     deps.getAgent.mockResolvedValue(agent);
     const queue = createHeartbeatQueue(db, deps);
     expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([]);
+    deps.externalBotConnectionReady.mockResolvedValue(true);
     deps.canStartNewExternalBotWork.mockResolvedValue(true);
     expect(await queue.startNextQueuedRunForAgent(agent.id)).toEqual([expect.objectContaining({ id: run.id, status: "running" })]);
     expect(deps.executeRun).toHaveBeenCalledExactlyOnceWith(run.id);
@@ -1581,8 +1758,9 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
 
   it("rechecks the connection hold when Stop races the queue scan", async () => {
     const { run, agent } = await fixture("queued");
-    const deps = { ...callbacks(db), canStartNewExternalBotWork: vi.fn(async () => false) };
+    const deps = { ...callbacks(db), canStartNewExternalBotWork: vi.fn(async () => false), externalBotConnectionReady: vi.fn(async () => false) };
     deps.getAgent.mockResolvedValue(agent);
+    deps.externalBotConnectionReady.mockResolvedValueOnce(true);
     deps.canStartNewExternalBotWork.mockResolvedValueOnce(true);
     expect(await createHeartbeatQueue(db, deps).startNextQueuedRunForAgent(agent.id)).toEqual([]);
     expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id)))[0]).toMatchObject({ status: "queued", startedAt: null });

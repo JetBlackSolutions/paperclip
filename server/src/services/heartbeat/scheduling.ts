@@ -71,13 +71,17 @@ import {
   nextIssueMonitorWhereCondition,
   resolveScheduledMonitorDeferralUpdate,
 } from "./issue-monitor-deferral.js";
+import {
+  listDueExternalBotUnreadyWaitAgentIds,
+  nextExternalBotUnreadyWaitDeadlineAt,
+} from "./external-bot-unready-wait.js";
 
 type HeartbeatQueue = ReturnType<typeof createHeartbeatQueue>;
 type RunPreparation = ReturnType<typeof createHeartbeatRunPreparation>;
 
 export interface HeartbeatSchedulingDependencies
   extends Pick<HeartbeatRetryDependencies, "getRun" | "getAgent" | "getWorktreeExecutionCutoff">,
-    Pick<HeartbeatQueue, "enqueueWakeup" | "parseHeartbeatPolicy" | "nextTimerHeartbeatAt" | "claimDueTimerHeartbeat">,
+    Pick<HeartbeatQueue, "enqueueWakeup" | "parseHeartbeatPolicy" | "nextTimerHeartbeatAt" | "claimDueTimerHeartbeat" | "startNextQueuedRunForAgent">,
     Pick<RunPreparation, "toAgentOrgRow" | "groupAgentOrgRowsByCompany"> {
   issuesSvc: Pick<ReturnType<typeof issueService>, "listReviewAttention" | "create">;
   scheduleBoundedRetryForRun: ReturnType<typeof createHeartbeatRetries>["scheduleBoundedRetryForRun"];
@@ -148,6 +152,7 @@ export function createHeartbeatScheduling(
     parseHeartbeatPolicy,
     nextTimerHeartbeatAt,
     claimDueTimerHeartbeat,
+    startNextQueuedRunForAgent,
   } = dependencies;
 
   const issueMonitorDispatchColumns = {
@@ -1393,7 +1398,7 @@ export function createHeartbeatScheduling(
 
   async function nextAgentTimerAt(now = new Date()): Promise<number | null> {
     if ((await getSchedulingSuppression(true)).suppressed) return null;
-    let next: number | null = null;
+    let next: number | null = await nextExternalBotUnreadyWaitDeadlineAt(db, now);
     for (const { agent } of await eligibleTimerAgents()) {
       const deadline = await nextTimerHeartbeatAt(agent, now);
       if (deadline !== null) next = next === null ? deadline : Math.min(next, deadline);
@@ -1419,6 +1424,10 @@ export function createHeartbeatScheduling(
           timerClaimWasFirstHeartbeat: timerClaim.wasFirstHeartbeat },
       });
       if (run) enqueued++; else skipped++;
+    }
+    for (const agentId of await listDueExternalBotUnreadyWaitAgentIds(db, now)) {
+      if (!canContinue()) break;
+      await startNextQueuedRunForAgent(agentId);
     }
     return { checked, enqueued, skipped };
   }

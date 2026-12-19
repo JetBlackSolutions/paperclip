@@ -29,6 +29,8 @@ import { getNativeReviewAssignment, readNativeReviewAssignmentContext } from "..
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const fail = (message: string) => new McpOAuthError("access_denied", message, 409);
+const ACTIVE_ASSIGNMENT_BLOCK =
+  "This external agent already has an active assignment. Reconcile it before assigning another task.";
 export type DotBindingUnavailableReason = "dot_subscription_expired" | "dot_pairing_required" | "dot_disabled";
 export function isDotBindingUnavailableReason(reason: unknown): reason is DotBindingUnavailableReason {
   return reason === "dot_subscription_expired" || reason === "dot_pairing_required" || reason === "dot_disabled";
@@ -247,7 +249,36 @@ function createBroker(db: Db) {
         throw error;
       }
     },
-    async snapshot(companyId: string, agentId: string, bindingId: string, providerKind: "openai_dot" | "grok_bot" = "openai_dot"): Promise<DotBindingSnapshot> {
+    async connectionReadyForNewWork(companyId: string, agentId: string, bindingId: string, providerKind: "openai_dot" | "grok_bot" = "openai_dot"): Promise<boolean> {
+      try {
+        await this.assertConnectionReadyForNewWork(companyId, agentId, bindingId, providerKind);
+        return true;
+      } catch (error) {
+        if (error instanceof McpOAuthError) return false;
+        throw error;
+      }
+    },
+    /** The reason the external bot's connection cannot take new work; null when connected or only busy. */
+    async connectionUnreadyBlockReason(companyId: string, agentId: string, bindingId: string, providerKind: "openai_dot" | "grok_bot" = "openai_dot"): Promise<string | null> {
+      try {
+        await this.assertConnectionReadyForNewWork(companyId, agentId, bindingId, providerKind);
+        return null;
+      } catch (error) {
+        if (error instanceof McpOAuthError) return error.message;
+        throw error;
+      }
+    },
+    /** The reason `canStartNewWork` is false, for the person waiting on the run. */
+    async newWorkBlockReason(companyId: string, agentId: string, bindingId: string, providerKind: "openai_dot" | "grok_bot" = "openai_dot"): Promise<string | null> {
+      try {
+        await this.snapshot(companyId, agentId, bindingId, providerKind);
+        return null;
+      } catch (error) {
+        if (error instanceof McpOAuthError) return error.message;
+        throw error;
+      }
+    },
+    async assertConnectionReadyForNewWork(companyId: string, agentId: string, bindingId: string, providerKind: "openai_dot" | "grok_bot" = "openai_dot"): Promise<void> {
       const state = await this.bindingForAgent(companyId, agentId);
       if (!state) {
         if (!await enabled(providerKind)) {
@@ -293,8 +324,13 @@ function createBroker(db: Db) {
       }
       await this.reconcileTerminalAssignments(companyId, agentId, bindingId);
       if (state.providerKind === "grok_bot" && await grokRoutineService(db).recoveryNeeded(companyId, agentId)) throw fail("Recover remote activity before another assignment.");
+    },
+    async snapshot(companyId: string, agentId: string, bindingId: string, providerKind: "openai_dot" | "grok_bot" = "openai_dot"): Promise<DotBindingSnapshot> {
+      await this.assertConnectionReadyForNewWork(companyId, agentId, bindingId, providerKind);
+      const state = await this.bindingForAgent(companyId, agentId);
+      if (!state) throw failUnavailable("dot_pairing_required", "Dot must be paired with a verified event subscription and a completed event test.");
       const [active] = await db.select({ id: assignments.id }).from(assignments).where(and(eq(assignments.bindingId, bindingId), inArray(assignments.status, ["offered", "accepted"])));
-      if (active) throw fail("This external agent already has an active assignment. Reconcile it before assigning another task.");
+      if (active) throw fail(ACTIVE_ASSIGNMENT_BLOCK);
       return { companyId, agentId, bindingId, bindingGeneration: state.generation,
         acceptByUnixMs: Date.now() + 10 * 60_000, expiresAtUnixMs: Date.now() + 2 * 60 * 60_000 };
     },
