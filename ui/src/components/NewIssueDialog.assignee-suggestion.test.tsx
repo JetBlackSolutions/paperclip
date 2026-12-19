@@ -285,14 +285,31 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
   DropdownMenuItem: ({ children, onSelect, ...props }: Omit<ComponentProps<"button">, "onSelect"> & { onSelect?: () => void }) => <button {...props} onClick={onSelect}>{children}</button>,
 }));
 
-vi.mock("@/components/ui/popover", () => ({
-  Popover: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  PopoverTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
-  PopoverAnchor: ({ children }: { children: ReactNode }) => <>{children}</>,
-  PopoverContent: ({ children, disablePortal }: { children: ReactNode; disablePortal?: boolean }) => (
-    <div data-disable-portal={String(Boolean(disablePortal))}>{children}</div>
-  ),
-}));
+vi.mock("@/components/ui/popover", async () => {
+  const { cloneElement, createContext, isValidElement, useContext } = await import("react");
+  // The run settings picker builds its assignee list only while open, so a
+  // trigger click must reach onOpenChange as it does with the real popover.
+  const OpenChange = createContext<((open: boolean) => void) | undefined>(undefined);
+  return {
+    Popover: ({ children, onOpenChange }: { children: ReactNode; onOpenChange?: (open: boolean) => void }) => (
+      <OpenChange.Provider value={onOpenChange}><div>{children}</div></OpenChange.Provider>
+    ),
+    PopoverTrigger: ({ children }: { children: ReactNode }) => {
+      const onOpenChange = useContext(OpenChange);
+      if (!isValidElement<{ onClick?: (event: unknown) => void }>(children)) return <>{children}</>;
+      return cloneElement(children, {
+        onClick: (event: unknown) => {
+          children.props.onClick?.(event);
+          onOpenChange?.(true);
+        },
+      });
+    },
+    PopoverAnchor: ({ children }: { children: ReactNode }) => <>{children}</>,
+    PopoverContent: ({ children, disablePortal }: { children: ReactNode; disablePortal?: boolean }) => (
+      <div data-disable-portal={String(Boolean(disablePortal))}>{children}</div>
+    ),
+  };
+});
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -551,9 +568,9 @@ describe("NewIssueDialog assignee suggestion", () => {
     mockAgentsApi.list.mockResolvedValue(titledAgents);
     const { root } = renderDialog(container);
     await waitForAssertion(() => expect(assigneeLabel()).toBe("CEO"));
-    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Select assignee"]')!.click());
-    const me = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((button) => button.textContent?.includes("Me"))!;
-    act(() => me.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Select assignee"]')!.click());
+    const me = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Assignees"] [role="option"]')].find((button) => button.textContent?.includes("Me"))!;
+    await act(async () => me.click());
     await describeTask("Update the WordPress theme on the client site");
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
     expect(assigneeLabel()).toBe("Me");
