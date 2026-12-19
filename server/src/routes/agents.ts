@@ -6,6 +6,10 @@ import { isObjectJournalBusyError } from "../services/object-byte-journal.js";
 import { readTaskPanelActivations } from "../services/plugin-task-panels.js";
 import { enqueueNativeRuntimeResponse } from "../services/native-runtime/native-runtime-response-delivery.js";
 import { latestFailedRunsByAgent } from "@paperclipai/shared";
+import { assigneeSuggestionRequestSchema } from "@paperclipai/shared";
+import { assigneeFromDecision, assigneeSuggestionFeature, buildAssigneeDecision } from "../services/assignee-suggestions.js";
+import { decisionModelService } from "../services/decision-models.js";
+import { routineService } from "../services/routines.js";
 import { agentConfigurationSpec } from "@paperclipai/shared";
 import { agentConfigurationRevision, restoreAgentConfigurationRedactions } from "../lib/agent-configuration-revision.js";
 import { CEO_HIRING_DENIAL_KEY, ceoHiringDenial, normalizeAgentPermissions } from "../lib/agent-permissions.js";
@@ -225,6 +229,11 @@ import {
 } from "../services/instance-settings.js";
 import { runClaudeLogin } from "@paperclipai/adapter-claude-local/server";
 import { createInviteRateLimiter } from "../services/invite-rate-limit.js";
+import {
+  createAssigneeSuggestionRateLimiter,
+  type AssigneeSuggestionRateLimitActor,
+  type AssigneeSuggestionRateLimiter,
+} from "../services/assignee-suggestion-rate-limit.js";
 import {
   SetupTokenSessionService,
   SetupTokenSessionError,
@@ -566,6 +575,8 @@ export function agentRoutes(
      * bound yet. A test injects a fake factory and a fake lease manager to drive
      * the full route path.
      */
+    /** Per-company, per-actor limit for model-backed assignee suggestions. */
+    assigneeSuggestionRateLimiter?: AssigneeSuggestionRateLimiter;
     setupTokenLogin?: {
       factory: SetupTokenLoginProcessFactory;
       leases: SetupTokenLeaseManager;
@@ -652,6 +663,23 @@ export function agentRoutes(
 
   // Rate-limit the start route: a small window per company and owner (SR-4).
   const setupTokenRateLimiter = createInviteRateLimiter({ windowMs: 60_000, maxRequests: 5 });
+  const assigneeSuggestionRateLimiter =
+    options.assigneeSuggestionRateLimiter ?? createAssigneeSuggestionRateLimiter();
+
+  function assigneeSuggestionRateLimitActor(req: Request, companyId: string): AssigneeSuggestionRateLimitActor {
+    if (req.actor.type === "agent") {
+      return {
+        companyId,
+        actorType: "agent",
+        actorId: req.actor.agentId ?? req.actor.keyId ?? "unknown-agent",
+      };
+    }
+    return {
+      companyId,
+      actorType: "board",
+      actorId: req.actor.userId ?? req.actor.source ?? "board",
+    };
+  }
 
   // The deferred lease manager. It fails closed on acquire until a caller binds
   // the live transport. It still releases a lease by handle or by id, so a
@@ -4127,6 +4155,64 @@ export function agentRoutes(
     }
     res.json(result.map((agent) => redactForRestrictedAgentView(agent)));
   });
+
+  // Asks the company's decision model which agent should own a new task. The
+  // client names the candidates by id; their descriptions are read here.
+  router.post(
+    "/companies/:companyId/agents/assignee-suggestion",
+    (req, _res, next) => {
+      assertCompanyAccess(req, req.params.companyId as string);
+      assertBoard(req);
+      next();
+    },
+    validate(assigneeSuggestionRequestSchema),
+    async (req, res) => {
+      const companyId = req.params.companyId as string;
+      const rateLimit = assigneeSuggestionRateLimiter.consume(
+        assigneeSuggestionRateLimitActor(req, companyId),
+      );
+      res.setHeader("X-RateLimit-Limit", String(rateLimit.limit));
+      res.setHeader("X-RateLimit-Remaining", String(rateLimit.remaining));
+      if (!rateLimit.allowed) {
+        res.setHeader("Retry-After", String(rateLimit.retryAfterSeconds));
+        res.status(429).json({
+          error: "Assignee suggestion rate limit exceeded",
+          retryAfterSeconds: rateLimit.retryAfterSeconds,
+        });
+        return;
+      }
+      const readable = await filterAgentsForActor(req, await svc.list(companyId));
+      const byId = new Map(readable.map((agent) => [agent.id, agent]));
+      const requested = [...new Set(req.body.candidateAgentIds as string[])];
+      const chosen = requested.flatMap((id) => {
+        const agent = byId.get(id);
+        // The same agents a task may be assigned to: creation rejects the others.
+        return agent && agent.status !== "terminated" && agent.status !== "pending_approval"
+          && agent.status !== "paused"
+          && agent.orgChainHealth?.status !== "invalid_org_chain" ? [agent] : [];
+      });
+      if (chosen.length < 2) {
+        res.status(422).json({ error: "At least two candidate agents must be assignable in this company" });
+        return;
+      }
+      const routineTitles = new Map<string, string[]>();
+      for (const routine of await routineService(db).list(companyId)) {
+        if (routine.status === "archived" || !routine.assigneeAgentId || !byId.has(routine.assigneeAgentId)) continue;
+        routineTitles.set(routine.assigneeAgentId, [...(routineTitles.get(routine.assigneeAgentId) ?? []), routine.title]);
+      }
+      const { request, agentIdByKey } = buildAssigneeDecision(req.body.text, chosen.map((agent) => ({
+        id: agent.id,
+        name: agent.name,
+        title: agent.title,
+        capabilities: agent.capabilities,
+        reportsToName: agent.reportsTo ? byId.get(agent.reportsTo)?.name ?? null : null,
+        routineTitles: routineTitles.get(agent.id),
+      })));
+      const decisions = decisionModelService(db, { budgetHooks: { cancelWorkForScope: heartbeat.cancelBudgetScopeWork } });
+      const result = await decisions.decide({ companyId, actor: req.actor, feature: assigneeSuggestionFeature }, request);
+      res.json(assigneeFromDecision(result, agentIdByKey));
+    },
+  );
 
   router.get("/instance/scheduler-heartbeats", async (req, res) => {
     assertInstanceAdmin(req);
