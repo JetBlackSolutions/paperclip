@@ -16,6 +16,7 @@ import {
   issueApprovals,
   issueThreadInteractions,
   issues,
+  principalPermissionGrants,
 } from "@paperclipai/db";
 import { attentionReceiptText } from "@paperclipai/shared";
 import {
@@ -132,6 +133,8 @@ describeEmbeddedPostgres("receipts for the other person (PAP-749 task 2f)", () =
     for (const userId of [SCOTT, DOTTA, RILEY]) {
       await db.insert(authUsers).values({ id: userId, name: userId, email: `${userId}-${randomUUID()}@example.test`, createdAt: new Date(), updatedAt: new Date() });
       await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: userId, status: "active", membershipRole: "admin" });
+      // Admins decide approvals only when an owner allows it.
+      await db.insert(principalPermissionGrants).values({ companyId, principalType: "user", principalId: userId, permissionKey: "approvals:decide" });
     }
     return { companyId, workerId };
   }

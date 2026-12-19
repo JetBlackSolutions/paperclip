@@ -116,6 +116,14 @@ const annotationComment = {
 };
 
 function registerModuleMocks() {
+  // Who may read a routine in private work is covered by private-work-routes; here every routine is readable.
+  vi.doMock("../services/authorization.js", async (importActual) => ({
+    ...await importActual<typeof import("../services/authorization.js")>(),
+    canActorReadRoutine: async () => true,
+    readableIssueIds: async (_db: unknown, _actor: unknown, _companyId: string, ids: string[]) => new Set(ids),
+    readableProjectIds: async (_db: unknown, _actor: unknown, _companyId: string, ids: string[]) => new Set(ids),
+    routineReadSqlCondition: async () => ({ policy: "readable-routines" }),
+  }));
   vi.doMock("../services/index.js", () => ({
     accessService: () => ({
       canUser: vi.fn(async () => true),

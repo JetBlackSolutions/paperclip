@@ -1227,6 +1227,8 @@ export const PERMISSION_KEYS = [
   "tasks:manage_active_checkouts",
   "tasks:retry",
   "joins:approve",
+  // Deciding approvals. Owners always may; an admin or operator only when given this.
+  "approvals:decide",
 ] as const;
 export type PermissionKey = (typeof PERMISSION_KEYS)[number];
 

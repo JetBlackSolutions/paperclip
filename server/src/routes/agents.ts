@@ -172,7 +172,7 @@ import type { AdapterAuthSignal, AdapterAuthSignalResponse, CodexAccountBindingC
 import { adapterSettingsService } from "../services/adapter-settings.js";
 import { skillVersionSelectionMap } from "../services/runtime-skill-selections.js";
 import { isFixedClaudeOAuthBinding, secretService } from "../services/secrets.js";
-import { authorizationDeniedDetails, issueReadSqlCondition } from "../services/authorization.js";
+import { authorizationDeniedDetails, issueReadSqlCondition, readableIssueIds } from "../services/authorization.js";
 import { providerTraceStore } from "../services/provider-trace-store.js";
 import { AGENT_TERMINATED_STOP_REASON } from "../services/governance-pause-stop.js";
 import {
@@ -6158,6 +6158,14 @@ export function agentRoutes(
       res.status(409).json({ error: "Only pending approval agents can be approved" });
       return;
     }
+    if (!(req.actor.type === "board" && req.actor.source === "local_implicit")
+      && !(await access.canDecideApprovals(existing.companyId, req.actor.userId))) {
+      res.status(403).json({
+        error: "approval_decision_not_allowed",
+        message: "Only an owner, or an admin or operator an owner has allowed, can decide approvals.",
+      });
+      return;
+    }
 
     const decision = await approvalsSvc.approveHire(id, req.actor.userId ?? "board");
     const agent = decision?.agent;
@@ -7551,7 +7559,7 @@ export function agentRoutes(
         heartbeat.getRun(runId),
         "Heartbeat run not found",
       );
-      if (!existing) return;
+      if (!existing || !(await assertRunReadAllowed(req, res, existing))) return;
       if (existing.runtimeMode !== "native" || existing.status !== "running") {
         throw conflict(
           "This runner session is no longer accepting runtime responses.",
@@ -7821,7 +7829,7 @@ export function agentRoutes(
         heartbeat.getRun(runId),
         "Heartbeat run not found",
       );
-      if (!run) return;
+      if (!run || !(await assertRunReadAllowed(req, res, run))) return;
 
       const trace = await providerTraces.getByRun(run.id, run.companyId);
       let unavailable: WorkspaceDiffReprojectionSkipReason | null = null;
@@ -8068,6 +8076,13 @@ export function agentRoutes(
     res.json(result);
   });
 
+  /** Company access is not enough: private tasks answer like missing ones. */
+  async function assertTaskReadable(req: Request, res: Response, issue: { id: string; companyId: string }) {
+    if ((await readableIssueIds(db, req.actor, issue.companyId, [issue.id])).size) return true;
+    res.status(404).json({ error: "Issue not found" });
+    return false;
+  }
+
   router.get("/issues/:issueId/live-runs", async (req, res) => {
     const rawId = req.params.issueId as string;
     const issueSvc = issueService(db);
@@ -8078,13 +8093,13 @@ export function agentRoutes(
       identifier ? issueSvc.getByIdentifier(identifier) : issueSvc.getById(rawId),
       "Issue not found",
     );
-    if (!issue) return;
+    if (!issue || !(await assertTaskReadable(req, res, issue))) return;
     res.json(await issueRunPresence.liveRuns(issue));
   });
 
   router.get("/issues/:issueId/execution", async (req, res) => {
     const issue = await getAccessibleResource(req, res, issueService(db).getById(req.params.issueId as string), "Issue not found");
-    if (!issue) return;
+    if (!issue || !(await assertTaskReadable(req, res, issue))) return;
     const [run] = await db.select({ id: heartbeatRuns.id, agentId: heartbeatRuns.agentId }).from(heartbeatRuns).where(and(
       eq(heartbeatRuns.companyId, issue.companyId),
       sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issue.id}`,
@@ -8102,7 +8117,7 @@ export function agentRoutes(
       identifier ? issueSvc.getByIdentifier(identifier) : issueSvc.getById(rawId),
       "Issue not found",
     );
-    if (!issue) return;
+    if (!issue || !(await assertTaskReadable(req, res, issue))) return;
     res.json(await issueRunPresence.activeRun(issue));
   });
 

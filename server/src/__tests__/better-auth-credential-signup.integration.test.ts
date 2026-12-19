@@ -13,6 +13,9 @@
  * happens.
  */
 
+import { createHmac } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import express from "express";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -21,6 +24,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { resolvePasswordResetDelivery } from "../auth/password-reset-delivery.js";
 import { createBetterAuthHandler, createBetterAuthInstance } from "../auth/better-auth.js";
 import type { Config } from "../config.js";
 
@@ -131,5 +135,92 @@ describeEmbeddedPostgres("Better Auth credential sign-up against the real schema
     await expect(db.insert(authAccounts).values({ ...accounts[0]!, id: "duplicate-credential" }))
       .rejects.toMatchObject({ cause: { code: "23505", constraint_name: "account_provider_account_id_uq" } });
     await db.insert(authAccounts).values({ ...accounts[0]!, id: "other-provider", providerId: "other" });
+  });
+
+  it("refuses a reset request while no delivery endpoint is configured", async () => {
+    const response = await request(app).post("/api/auth/request-password-reset").set("origin", ORIGIN).send({ email: EMAIL });
+    expect([response.status, response.body.code]).toEqual([400, "RESET_PASSWORD_DISABLED"]);
+  });
+
+  describe("with a delivery endpoint", () => {
+    const SECRET = "reset-delivery-secret-0123456789abcdef";
+    const received: Array<{ headers: Record<string, unknown>; raw: string; body: { email: string; url: string } }> = [];
+    let mailer: Server;
+    let resetApp: express.Express;
+
+    beforeAll(async () => {
+      mailer = createServer((req, res) => {
+        let raw = "";
+        req.on("data", (chunk) => { raw += chunk; });
+        req.on("end", () => { received.push({ headers: req.headers, raw, body: JSON.parse(raw) }); res.end(); });
+      });
+      await new Promise<void>((resolve) => mailer.listen(0, "127.0.0.1", resolve));
+      process.env.PAPERCLIP_AUTH_PASSWORD_RESET_WEBHOOK_URL = `http://127.0.0.1:${(mailer.address() as AddressInfo).port}/reset`;
+      process.env.PAPERCLIP_AUTH_PASSWORD_RESET_WEBHOOK_SECRET = SECRET;
+      resetApp = express();
+      resetApp.all("/api/auth/{*authPath}", createBetterAuthHandler(createBetterAuthInstance(db, testConfig(), [ORIGIN])));
+    });
+
+    afterAll(async () => {
+      delete process.env.PAPERCLIP_AUTH_PASSWORD_RESET_WEBHOOK_URL;
+      delete process.env.PAPERCLIP_AUTH_PASSWORD_RESET_WEBHOOK_SECRET;
+      await new Promise((resolve) => mailer.close(resolve));
+    });
+
+    const ask = (email: string, redirectTo = `${ORIGIN}/reset`) => request(resetApp)
+      .post("/api/auth/request-password-reset").set("origin", ORIGIN).set("host", "attacker.example").send({ email, redirectTo });
+    const signIn = (password: string) => request(resetApp)
+      .post("/api/auth/sign-in/email").set("origin", ORIGIN).send({ email: EMAIL, password });
+    const choose = (token: string, newPassword: string) => request(resetApp)
+      .post("/api/auth/reset-password").set("origin", ORIGIN).send({ token, newPassword });
+
+    it("resets the password once, through a signed link, and ends every session", async () => {
+      const session = sessionCookies(await signIn(PASSWORD).expect(200));
+      const known = await ask(EMAIL).expect(200);
+      await expect.poll(() => received.length).toBe(1);
+      const unknown = await ask("nobody@example.com").expect(200);
+      expect(unknown.body).toEqual(known.body);
+
+      const [{ headers, raw, body }] = received as [(typeof received)[number]];
+      expect(headers["x-paperclip-signature"]).toBe(
+        `sha256=${createHmac("sha256", SECRET).update(`${headers["x-paperclip-timestamp"]}.${raw}`).digest("hex")}`,
+      );
+      expect(body.email).toBe(EMAIL);
+      // The link uses the configured address, whatever Host the request claimed.
+      expect(new URL(body.url).origin).toBe(ORIGIN);
+
+      const link = new URL(body.url);
+      const opened = await request(resetApp).get(link.pathname + link.search);
+      const landing = new URL(opened.headers.location!);
+      expect(landing.origin + landing.pathname).toBe(`${ORIGIN}/reset`);
+      const token = landing.searchParams.get("token")!;
+
+      await choose(token, "a-brand-new-passphrase").expect(200);
+      await choose(token, "a-second-use-of-the-link").expect(400);
+      await signIn(PASSWORD).expect(401);
+      await signIn("a-brand-new-passphrase").expect(200);
+      const old = await request(resetApp).get("/api/auth/get-session").set("cookie", session.join("; "));
+      expect(old.body).toBeNull();
+      expect(received).toHaveLength(1);
+    });
+
+    it("refuses to send someone on to an untrusted site", async () => {
+      await ask(EMAIL, "https://attacker.example/reset").expect(403);
+      expect(received).toHaveLength(1);
+    });
+  });
+
+  it("refuses to start with a partial or unsafe reset configuration", () => {
+    const config = testConfig();
+    const env = (url?: string, secret?: string) => ({
+      PAPERCLIP_AUTH_PASSWORD_RESET_WEBHOOK_URL: url, PAPERCLIP_AUTH_PASSWORD_RESET_WEBHOOK_SECRET: secret,
+    });
+    const secret = "x".repeat(32);
+    expect(resolvePasswordResetDelivery(config, {})).toBeNull();
+    for (const bad of [env("https://mail.example"), env(undefined, secret), env("https://mail.example", "short"), env("http://mail.example", secret), env("nonsense", secret)]) {
+      expect(() => resolvePasswordResetDelivery(config, bad)).toThrow("PAPERCLIP_AUTH_PASSWORD_RESET_WEBHOOK");
+    }
+    expect(() => resolvePasswordResetDelivery({ authBaseUrlMode: "auto", authPublicBaseUrl: undefined }, env("https://mail.example", secret)))
+      .toThrow("explicit public base URL");
   });
 });

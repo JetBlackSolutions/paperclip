@@ -325,6 +325,7 @@ import {
   assertCompanyAccess,
   getAccessibleResource,
   getActorInfo,
+  hasCompanyAccess,
   issueNotFoundBody,
 } from "./authz.js";
 import {
@@ -8397,6 +8398,26 @@ export function issueRoutes(
     }
   });
 
+  // Company access is not enough to change a task. A person who cannot open it gets the
+  // missing-task answer on every write, before the body is validated, so neither a new
+  // route nor a validation error can reveal or change private work. Agents are told why a
+  // write was refused, so their checks stay in the routes.
+  router.use("/issues/:id", async (req, res, next) => {
+    if (req.actor.type !== "board" || ["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
+    // The local owner and instance administrators read every task, so the route answers them itself.
+    if (!req.actor.authorizingUserId && (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin)) return next();
+    try {
+      const issue = await svc.getById(req.params.id as string);
+      if (!issue || !hasCompanyAccess(req, issue.companyId)) {
+        res.status(404).json({ error: "Issue not found" });
+        return;
+      }
+      if (await assertIssueReadAllowed(req, res, issue)) next();
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Common malformed path when companyId is empty in "/api/companies/{companyId}/issues".
   router.get("/issues", (_req, res) => {
     res.status(400).json({
@@ -13188,6 +13209,7 @@ export function issueRoutes(
       );
       if (!issue) return;
       const target = await resolveInboxArchiveTarget(req, issue);
+      if (!(await assertIssueReadAllowed(req, res, issue))) return;
       const actor = getActorInfo(req);
       const archiveState = await svc.archiveInbox(
         issue.companyId,
@@ -13234,6 +13256,7 @@ export function issueRoutes(
       );
       if (!issue) return;
       const target = await resolveInboxArchiveTarget(req, issue);
+      if (!(await assertIssueReadAllowed(req, res, issue))) return;
       const removed = await svc.unarchiveInbox(
         issue.companyId,
         issue.id,
@@ -14275,7 +14298,7 @@ export function issueRoutes(
       getIssueById(req, sourceIssueId),
       "Issue not found",
     );
-    if (!sourceIssue) return;
+    if (!sourceIssue || !(await assertIssueReadAllowed(req, res, sourceIssue))) return;
     const decompositions = await svc.listAcceptedPlanDecompositions(
       sourceIssue.id,
     );
@@ -19933,7 +19956,7 @@ export function issueRoutes(
       getIssueById(req, id),
       "Issue not found",
     );
-    if (!issue) return;
+    if (!issue || !(await assertIssueReadAllowed(req, res, issue))) return;
     if (req.actor.type !== "board") {
       res
         .status(403)
@@ -19956,7 +19979,7 @@ export function issueRoutes(
       getIssueById(req, id),
       "Issue not found",
     );
-    if (!issue) return;
+    if (!issue || !(await assertIssueReadAllowed(req, res, issue))) return;
     if (req.actor.type !== "board") {
       res
         .status(403)

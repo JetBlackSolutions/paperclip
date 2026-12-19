@@ -36,6 +36,7 @@ import {
   accessService,
 } from "../services/index.js";
 import { assertBoard, assertCompanyAccess, getAccessibleResource, getActorInfo } from "./authz.js";
+import { projectReadSqlCondition, readableProjectIds } from "../services/authorization.js";
 import { fetchCompanyQuotaWindows } from "../services/quota-windows.js";
 import { attentionHandledDetails, attentionHandledFor } from "../services/attention-receipts.js";
 import { badRequest, conflict, forbidden, notFound } from "../errors.js";
@@ -363,7 +364,18 @@ export function costRoutes(
         actor: req.actor, action: "agents:create", resource: { type: "company", companyId },
       })).allowed,
     } : undefined;
-    res.json(await budgets.overview(companyId, execution));
+    const overview = await budgets.overview(companyId, execution);
+    // A private project's budget card names it, so only people who can open the project get it.
+    const scoped = [...overview.policies, ...overview.activeIncidents, ...(overview.unbudgetedExecution ?? [])];
+    const readable = await readableProjectIds(db, req.actor, companyId,
+      [...new Set(scoped.flatMap((row) => row.scopeType === "project" ? [row.scopeId] : []))]);
+    const visible = (row: { scopeType: string; scopeId: string }) => row.scopeType !== "project" || readable.has(row.scopeId);
+    res.json({
+      ...overview,
+      policies: overview.policies.filter(visible),
+      activeIncidents: overview.activeIncidents.filter(visible),
+      ...(overview.unbudgetedExecution ? { unbudgetedExecution: overview.unbudgetedExecution.filter(visible) } : {}),
+    });
   });
 
   router.post("/companies/:companyId/budgets/execution", validate(budgetExecutionControlSchema), async (req, res) => {
@@ -437,7 +449,7 @@ export function costRoutes(
     assertCompanyAccess(req, companyId);
     if (!(await assertCompanyCostReadAllowed(req, res, companyId))) return;
     const range = parseCostDateRange(req.query);
-    const rows = await costs.byProject(companyId, range);
+    const rows = await costs.byProject(companyId, range, await projectReadSqlCondition(db, req.actor));
     res.json(rows);
   });
 

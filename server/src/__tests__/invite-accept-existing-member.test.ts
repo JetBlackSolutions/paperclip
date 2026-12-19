@@ -8,6 +8,7 @@ const accessServiceMock = vi.hoisted(() => ({
   isInstanceAdmin: vi.fn(),
   canUser: vi.fn(),
   hasPermission: vi.fn(),
+  getMembership: vi.fn(async () => null),
   ensureMembership: vi.fn(),
   setPrincipalGrants: vi.fn(),
 }));

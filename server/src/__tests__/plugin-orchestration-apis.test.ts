@@ -26,6 +26,7 @@ import {
   issues,
   pluginManagedResources,
   plugins,
+  principalPermissionGrants,
   projects,
 } from "@paperclipai/db";
 import {
@@ -120,6 +121,7 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     await db.delete(pluginManagedResources);
     await db.delete(projects);
     await db.delete(plugins);
+    await db.delete(principalPermissionGrants);
     await db.delete(companyMemberships);
     await db.delete(agents);
     await db.delete(companies);
@@ -1202,12 +1204,32 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     expect(row?.status).toBe("pending");
   });
 
-  it("approvals.decide applies for a non-viewer human role (admin)", async () => {
-    // LOOA-648 regression: owner/admin/operator must still pass the write bar.
+  it.each(["admin", "operator"] as const)("approvals.decide refuses an %s an owner has not allowed", async (membershipRole) => {
+    const { companyId } = await seedCompanyAndAgent();
+    const userId = randomUUID();
+    await db.insert(companyMemberships).values({
+      companyId, principalType: "user", principalId: userId, status: "active", membershipRole,
+    });
+    const approvalId = randomUUID();
+    await db.insert(approvals).values({
+      id: approvalId, companyId, type: "request_board_approval", status: "pending", payload: { title: "Ship it" },
+    });
+    const services = buildHostServices(db, "plugin-record-id", "paperclip.gateway", createEventBusStub());
+    await expect(services.approvals.decide({ approvalId, companyId, action: "approve", actorUserId: userId }))
+      .rejects.toThrow("can decide approvals");
+    const [row] = await db.select().from(approvals).where(eq(approvals.id, approvalId));
+    expect(row?.status).toBe("pending");
+  });
+
+  it("approvals.decide applies for an admin an owner has allowed", async () => {
+    // LOOA-648 regression, narrowed: an admin or operator decides only with "approvals:decide".
     const { companyId } = await seedCompanyAndAgent();
     const adminUserId = randomUUID();
     await db.insert(companyMemberships).values({
       companyId, principalType: "user", principalId: adminUserId, status: "active", membershipRole: "admin",
+    });
+    await db.insert(principalPermissionGrants).values({
+      companyId, principalType: "user", principalId: adminUserId, permissionKey: "approvals:decide",
     });
     const approvalId = randomUUID();
     await db.insert(approvals).values({

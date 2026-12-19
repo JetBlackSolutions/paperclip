@@ -14,6 +14,7 @@ import { issueContextUsage } from "../services/issue-context-usage.js";
 import { contextCompactionService } from "../services/context-compaction.js";
 import { canActorReadHeartbeatRun } from "../services/heartbeat-run-privacy.js";
 import { issueReadSqlCondition } from "../services/authorization.js";
+import { activityReadSqlCondition } from "../services/activity-privacy.js";
 import { caseActivityReadSqlCondition } from "../services/case-activity-access.js";
 
 /** Max rows a single CSV export will stream (guards against runaway exports). */
@@ -250,6 +251,7 @@ export function activityRoutes(db: Db) {
       limit: normalizeActivityLimit(Number(req.query.limit)),
       readCondition: await issueReadSqlCondition(db, req.actor),
       dashboardUserId: req.actor.type === "board" ? req.actor.userId : null,
+      activityReadCondition: await activityReadSqlCondition(db, req.actor),
       caseReadCondition: await caseActivityReadSqlCondition(db, req.actor),
     };
     const result = await svc.list(filters);
@@ -278,6 +280,7 @@ export function activityRoutes(db: Db) {
     if (parsedQuery.data.actorScope === "agents") {
       const result = await agentAudit.list({ companyId, ...parsedQuery.data,
         dashboardUserId: req.actor.type === "board" ? req.actor.userId : null,
+        activityReadCondition: await activityReadSqlCondition(db, req.actor),
         caseReadCondition: await caseActivityReadSqlCondition(db, req.actor) });
       res.json({ ...result, accessTier: "full" });
       return;
@@ -289,6 +292,7 @@ export function activityRoutes(db: Db) {
     }
     const result = await agentAudit.list({ companyId, ...parsedQuery.data,
       dashboardUserId: req.actor.type === "board" ? req.actor.userId : null,
+      activityReadCondition: await activityReadSqlCondition(db, req.actor),
       caseReadCondition: await caseActivityReadSqlCondition(db, req.actor) });
     res.json({
       ...(canViewAttribution ? result : stripAuditAttribution(result)),
@@ -306,11 +310,12 @@ export function activityRoutes(db: Db) {
     // Drive our own pagination for the export; a client-supplied cursor/limit
     // would silently truncate the export, so ignore them.
     const { cursor: _cursor, limit: _limit, ...filters } = parsedQuery.data;
+    const activityReadCondition = await activityReadSqlCondition(db, req.actor);
     const caseReadCondition = await caseActivityReadSqlCondition(db, req.actor);
     const rows: Awaited<ReturnType<typeof agentAudit.list>>["items"] = [];
     let cursor: string | undefined;
     do {
-      const page = await agentAudit.list({ companyId, ...filters, cursor, limit: AUDIT_CSV_PAGE_SIZE, dashboardUserId: req.actor.userId, caseReadCondition });
+      const page = await agentAudit.list({ companyId, ...filters, cursor, limit: AUDIT_CSV_PAGE_SIZE, dashboardUserId: req.actor.userId, activityReadCondition, caseReadCondition });
       for (const item of page.items) {
         if (rows.length >= AUDIT_CSV_EXPORT_MAX_ROWS) break;
         rows.push(item);

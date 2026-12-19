@@ -2973,6 +2973,9 @@ export function buildHostServices(
           throw new Error("actorUserId is required to decide an approval on behalf of a board user");
         }
         await requireActiveHumanMember(companyId, params.actorUserId);
+        if (!(await access.canDecideApprovals(companyId, params.actorUserId))) {
+          throw new Error("Only an owner, or an admin or operator an owner has allowed, can decide approvals");
+        }
 
         const { approval, applied } = params.action === "approve"
           ? await approvalSvc.approve(params.approvalId, params.actorUserId, params.decisionNote ?? null)

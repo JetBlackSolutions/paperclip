@@ -3894,6 +3894,12 @@ export function accessRoutes(
             requestEmailSnapshot: actorEmail,
           })
         );
+      if (canReplayHumanInviteAccept && actorRequestingUserId) {
+        // A replay finishes a join that was interrupted. It must not undo a
+        // removal or suspension that came after the invite was used.
+        const membership = await access.getMembership(companyId, "user", actorRequestingUserId);
+        if (membership && membership.status !== "active") throw notFound("Invite not found");
+      }
       const adapterType = req.body.adapterType ?? null;
       if (requestType === "agent") {
         assertLegacyAgentInviteAdapterType(

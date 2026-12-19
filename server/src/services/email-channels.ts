@@ -48,7 +48,7 @@ import { environmentService } from "./environments.js";
 import { resolveExecutionWorkspaceEnvironmentId } from "./execution-workspace-policy.js";
 import { emailConnectionService } from "./email-connections.js";
 import { secretService } from "./secrets.js";
-import { authorizationService } from "./authorization.js";
+import { authorizationService, readableIssueIds } from "./authorization.js";
 import { assertChatTaskCreationAccess, resolveChatExecutionDefaults } from "./chat-execution-defaults.js";
 import { issueService } from "./issues.js";
 import { logActivity } from "./activity-log.js";
@@ -524,6 +524,9 @@ export function emailChannelService(db: Db, options: EmailChannelOptions) {
         );
       if (!membership || (membership.membershipRole === "viewer" && !admin))
         throw forbidden("Board user no longer has company write access");
+      // Mail sent from a private task quotes it, so only people who can open it may send.
+      if (!(await readableIssueIds(db, { type: "board", userId: actor.userId }, endpoint.companyId, [issueId])).size)
+        throw notFound("Task not found");
     }
     if (!actor.userId && !actor.agentId)
       throw forbidden("An authenticated actor is required");

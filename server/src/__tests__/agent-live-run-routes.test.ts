@@ -404,6 +404,7 @@ describe("agent live run routes", () => {
     mockHeartbeatService.getRun.mockResolvedValue({
       id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       companyId: "company-1",
+      scopeKind: "company",
       agentId: "agent-1",
       status: "succeeded",
     });
@@ -1796,6 +1797,7 @@ describe("agent live run routes", () => {
     mockHeartbeatService.getRun.mockResolvedValue({
       id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       companyId: "company-1",
+      scopeKind: "company",
       agentId: "agent-1",
       status: "running",
       runtimeMode: "native",
@@ -1844,6 +1846,7 @@ describe("agent live run routes", () => {
     mockHeartbeatService.getRun.mockResolvedValue({
       id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       companyId: "company-1",
+      scopeKind: "company",
       agentId: "agent-1",
       status: "running",
       runtimeMode: "native",

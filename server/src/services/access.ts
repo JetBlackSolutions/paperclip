@@ -27,6 +27,7 @@ import {
 } from "@paperclipai/db";
 import type { PermissionKey, PrincipalType } from "@paperclipai/shared";
 import { conflict } from "../errors.js";
+import { normalizeHumanRole } from "./company-member-roles.js";
 import { assertAssignableAgent } from "./agent-assignability.js";
 import { authorizationService, type AuthorizationActor, type AuthorizationResource } from "./authorization.js";
 import { ensureHumanRoleDefaultGrants } from "./principal-access-compatibility.js";
@@ -460,6 +461,20 @@ export function accessService(db: Db) {
       permissionKey,
       action: permissionKey,
     }).then((decision) => decision.allowed);
+  }
+
+  /**
+   * Who may approve, reject or send back an approval: an active owner always; an active admin or operator only
+   * with an explicit "approvals:decide" grant; never a viewer, whatever grants it holds.
+   */
+  async function canDecideApprovals(companyId: string, userId: string | null | undefined): Promise<boolean> {
+    if (!userId) return false;
+    const membership = await getMembership(companyId, "user", userId);
+    if (!membership || membership.status !== "active") return false;
+    const role = normalizeHumanRole(membership.membershipRole, "operator");
+    if (role === "owner") return true;
+    if (role !== "admin" && role !== "operator") return false;
+    return hasPermission(companyId, "user", userId, "approvals:decide");
   }
 
   async function canUser(
@@ -1261,6 +1276,7 @@ export function accessService(db: Db) {
     decideReads: authorization.decideReads,
     projectDiscoveryCandidateIds: authorization.projectDiscoveryCandidateIds,
     canUser,
+    canDecideApprovals,
     hasPermission,
     getMembership,
     getMemberById,

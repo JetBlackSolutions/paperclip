@@ -38,6 +38,8 @@ export interface ActivityFilters {
   limit?: number;
   readCondition?: SQL<boolean>;
   caseReadCondition?: SQL<boolean>;
+  /** Privacy predicate for the person reading the feed. */
+  activityReadCondition: SQL<boolean>;
   dashboardUserId?: string | null;
 }
 
@@ -428,6 +430,7 @@ export function activityService(db: Db) {
     list: async (filters: ActivityFilters) => {
       const conditions = [eq(activityLog.companyId, filters.companyId), await skillAccessService(db).activityCondition(filters.companyId),
         dashboardActivityCondition(filters.dashboardUserId), dashboardAuditConversationCondition(filters.dashboardUserId),
+        filters.activityReadCondition,
         filters.caseReadCondition ?? sql<boolean>`${activityLog.entityType} <> 'case'`];
       const limit = normalizeActivityLimit(filters.limit);
 

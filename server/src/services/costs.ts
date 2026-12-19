@@ -1,6 +1,6 @@
 import { receiptFingerprint } from "./receipt-fingerprint.js";
 import { agentAvatarUrl, resolveAgentAppearance, createCostEventSchema, createServiceCostEventSchema, normalizeCents, isUuidLike, type MoneyInput, type CostByUserReport } from "@paperclipai/shared";
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "@paperclipai/db";
 import { activityLog, agents, authUsers, companies, companyMemberships, costEvents, heartbeatRuns, issues, projects, goals, aiSubscriptions } from "@paperclipai/db";
@@ -630,7 +630,8 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       });
     },
 
-    byProject: async (companyId: string, range?: CostDateRange) => {
+    /** Spend on a project outside `readCondition` stays in the unattributed row. */
+    byProject: async (companyId: string, range?: CostDateRange, readCondition?: SQL<boolean>) => {
       const issueIdAsText = sql<string>`${issues.id}::text`;
       const runProjectLinks = db
         .select({
@@ -680,7 +681,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         })
         .from(costEvents)
         .leftJoin(runProjectLinks, eq(costEvents.heartbeatRunId, runProjectLinks.runId))
-        .leftJoin(projects, and(eq(projects.companyId, companyId), sql`${projects.id} = ${effectiveProjectId}`))
+        .leftJoin(projects, and(eq(projects.companyId, companyId), sql`${projects.id} = ${effectiveProjectId}`, readCondition))
         .where(and(...conditions))
         .groupBy(projects.id, projects.name)
         .orderBy(desc(costCentsExpr));
