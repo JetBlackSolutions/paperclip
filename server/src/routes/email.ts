@@ -13,6 +13,7 @@ import { validate } from "../middleware/validate.js";
 import { assertBoard, assertCompanyAccess, hasCompanyAccess } from "./authz.js";
 import { emailConnectionService } from "../services/email-connections.js";
 import { accessService } from "../services/access.js";
+import { readableIssueIds } from "../services/authorization.js";
 import { badRequest, forbidden, HttpError, notFound } from "../errors.js";
 import { agentmailApi, AgentmailApiError } from "../services/agentmail-api.js";
 import { logger } from "../middleware/logger.js";
@@ -274,6 +275,10 @@ export function emailRoutes(db: Db, service: EmailChannelService) {
     if (issueId !== issueId.trim() || !isUuidLike(issueId)) {
       throw badRequest("Task ID must be a UUID");
     }
+    // An email task is a task: private ones answer like missing ones.
+    if (!(await readableIssueIds(db, req.actor, companyId, [issueId])).size) {
+      throw notFound("Email task not found");
+    }
     await service.authorizeRead(
       companyId,
       issueId,
@@ -300,6 +305,9 @@ export function emailRoutes(db: Db, service: EmailChannelService) {
         req.params.publicationId as string,
         companyId,
       );
+      if (!(await readableIssueIds(db, req.actor, companyId, [delivery.issueId])).size) {
+        throw notFound("Email delivery not found");
+      }
       await service.authorizeRead(companyId, delivery.issueId, actor(req));
       const thread = await service.thread(companyId, delivery.issueId);
       if (

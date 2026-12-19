@@ -364,9 +364,11 @@ describeEmbeddedPostgres("attention close, transfer and approval cancel (PAP-749
     await request(app(board(companyId, SCOTT))).post(cancelUrl(approvalId)).send({ reason: 7 }).expect(400);
     await request(app(board(companyId, SCOTT))).post(cancelUrl(randomUUID())).send({}).expect(404);
     await request(app(board(companyId, SCOTT))).post(cancelUrl(hireId)).send({}).expect(422);
-    const cancelled = await request(app(board(companyId, SCOTT))).post(cancelUrl(approvalId)).send({ reason: "Stale" }).expect(200);
-    expect(cancelled.body).toMatchObject({ id: approvalId, status: "cancelled", decidedByUserId: SCOTT });
-    await request(app(board(companyId, SCOTT))).post(cancelUrl(approvalId)).send({}).expect(409);
+    // Closing someone else's request decides it: an admin without the decision right is refused, its requester is not.
+    await request(app(board(companyId, SCOTT))).post(cancelUrl(approvalId)).send({ reason: "Stale" }).expect(403);
+    const cancelled = await request(app(board(companyId, DOTTA))).post(cancelUrl(approvalId)).send({ reason: "Stale" }).expect(200);
+    expect(cancelled.body).toMatchObject({ id: approvalId, status: "cancelled", decidedByUserId: DOTTA });
+    await request(app(board(companyId, DOTTA))).post(cancelUrl(approvalId)).send({}).expect(409);
   });
 
   it("archives and snoozes a card for one person only and keeps the source open", async () => {

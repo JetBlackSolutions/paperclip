@@ -14,6 +14,7 @@ import {
   getActorInfo,
   getAccessibleResource,
 } from "./authz.js";
+import { readableIssueIds } from "../services/authorization.js";
 import { browserUseService } from "../services/browser-use.js";
 
 const issueIdSchema = z.string().uuid();
@@ -36,6 +37,11 @@ export function browserUseRoutes(db: Db, service = browserUseService(db)) {
       .limit(1);
     if (!(await getAccessibleResource(req, res, issue, "Task not found")))
       return;
+    // Company access is not enough: private tasks answer like missing ones.
+    if (!(await readableIssueIds(db, req.actor, issue.companyId, [req.params.issueId])).size) {
+      res.status(404).json({ error: "Task not found" });
+      return;
+    }
     res.locals.browserCompanyId = issue.companyId;
     res.setHeader("Cache-Control", "no-store");
     next();

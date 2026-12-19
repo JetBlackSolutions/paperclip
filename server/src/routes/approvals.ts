@@ -27,7 +27,7 @@ import { assertBoard, assertCompanyAccess, getAccessibleResource, getActorInfo, 
 import { redactEventPayload } from "../redaction.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import { issueService } from "../services/issues.js";
-import { approvalReadSqlCondition, canActorReadApproval } from "../services/authorization.js";
+import { approvalReadSqlCondition, canActorReadApproval, readableIssueIds } from "../services/authorization.js";
 import { REVIEW_PATH_RECOVERY_INSTRUCTION } from "../services/recovery/review-path-recovery.js";
 
 function redactApprovalPayload<T extends { payload: Record<string, unknown> }>(approval: T): T {
@@ -336,6 +336,17 @@ export function approvalRoutes(
     return approval;
   }
 
+  /** Approve, reject and send back: an owner, or an admin or operator given "approvals:decide". */
+  async function assertCanDecide(req: Request, res: any, companyId: string) {
+    if (req.actor.type === "board" && req.actor.source === "local_implicit") return true;
+    if (await access.canDecideApprovals(companyId, req.actor.userId)) return true;
+    res.status(403).json({
+      error: "approval_decision_not_allowed",
+      message: "Only an owner, or an admin or operator an owner has allowed, can decide approvals.",
+    });
+    return false;
+  }
+
   async function assertApprovalAccessAllowed(req: Request, res: any, companyId: string) {
     const decision = await access.decide({
       actor: req.actor,
@@ -404,6 +415,9 @@ export function approvalRoutes(
       ? rawIssueIds.filter((value: unknown): value is string => typeof value === "string")
       : [];
     const uniqueIssueIds = Array.from(new Set(issueIds));
+    // Linking puts the request on the task, so a task this actor cannot open is a missing one.
+    const linkable = await readableIssueIds(db, req.actor, companyId, uniqueIssueIds);
+    if (uniqueIssueIds.some((id) => !linkable.has(id))) throw notFound("One or more issues not found");
     const { issueIds: _issueIds, ...approvalInput } = req.body;
     const normalizedPayload =
       approvalInput.type === "hire_agent"
@@ -458,13 +472,24 @@ export function approvalRoutes(
     res.json(issues);
   });
 
+  // Whether the caller may decide this company's approvals, so a client can offer or hide the buttons.
+  router.get("/companies/:companyId/approvals/can-decide", async (req, res) => {
+    assertBoard(req);
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    const local = req.actor.type === "board" && req.actor.source === "local_implicit";
+    res.json({ canDecide: local || (await access.canDecideApprovals(companyId, req.actor.userId)) });
+  });
+
   router.post("/approvals/:id/approve", validate(resolveApprovalSchema), async (req, res) => {
     assertBoard(req);
     const id = req.params.id as string;
-    if (!(await requireApprovalAccess(req, id))) {
+    const target = await requireApprovalAccess(req, id);
+    if (!target) {
       res.status(404).json({ error: "Approval not found" });
       return;
     }
+    if (!(await assertCanDecide(req, res, target.companyId))) return;
     const decidedByUserId = req.actor.userId ?? "board";
     // Who the card was for, read before the decision (PAP-749 plan §6).
     const handledFor = await approvalHandledFor(id, req.actor.userId);
@@ -580,10 +605,12 @@ export function approvalRoutes(
   router.post("/approvals/:id/reject", validate(resolveApprovalSchema), async (req, res) => {
     assertBoard(req);
     const id = req.params.id as string;
-    if (!(await requireApprovalAccess(req, id))) {
+    const target = await requireApprovalAccess(req, id);
+    if (!target) {
       res.status(404).json({ error: "Approval not found" });
       return;
     }
+    if (!(await assertCanDecide(req, res, target.companyId))) return;
     const decidedByUserId = req.actor.userId ?? "board";
     const handledFor = await approvalHandledFor(id, req.actor.userId);
     const { approval, applied } = await svc.reject(id, decidedByUserId, req.body.decisionNote);
@@ -619,10 +646,12 @@ export function approvalRoutes(
     async (req, res) => {
       assertBoard(req);
       const id = req.params.id as string;
-      if (!(await requireApprovalAccess(req, id))) {
+      const target = await requireApprovalAccess(req, id);
+      if (!target) {
         res.status(404).json({ error: "Approval not found" });
         return;
       }
+      if (!(await assertCanDecide(req, res, target.companyId))) return;
       const decidedByUserId = req.actor.userId ?? "board";
       const handledFor = await approvalHandledFor(id, req.actor.userId);
       const approval = await svc.requestRevision(id, decidedByUserId, req.body.decisionNote);
@@ -649,7 +678,8 @@ export function approvalRoutes(
   router.post("/approvals/:id/cancel", validate(cancelApprovalSchema), async (req, res) => {
     assertBoard(req);
     const id = req.params.id as string;
-    if (!(await requireApprovalAccess(req, id))) {
+    const target = await requireApprovalAccess(req, id);
+    if (!target) {
       res.status(404).json({ error: "Approval not found" });
       return;
     }
@@ -657,6 +687,9 @@ export function approvalRoutes(
       res.status(403).json({ error: "Board user context required" });
       return;
     }
+    // A hire is never withdrawn here (the cancel below answers 422 and changes nothing), so that answer comes first.
+    // Withdrawing a request is its requester's call; anyone else who closes it is deciding it.
+    if (target.type !== "hire_agent" && target.requestedByUserId !== req.actor.userId && !(await assertCanDecide(req, res, target.companyId))) return;
     const { approval } = await cancelApprovalAndNotify({
       db, heartbeat, approvalId: id, userId: req.actor.userId, reason: req.body.reason,
     });

@@ -1549,6 +1549,7 @@ const BOARD_ONLY_OPERATIONS = new Set([
   // Approval decisions are board-only (assertBoard in routes/approvals.ts).
   "POST /api/approvals/{id}/approve",
   "POST /api/approvals/{id}/reject",
+  "GET /api/companies/{companyId}/approvals/can-decide",
   "GET /api/agents/{id}/project-access",
   "POST /api/agents/{id}/project-access",
   "GET /api/issues/{id}/pending-questions",
@@ -6273,6 +6274,15 @@ registry.registerPath({
     body: jsonBody(createApprovalSchema),
   },
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/companies/{companyId}/approvals/can-decide",
+  tags: ["approvals"],
+  summary: "Whether the caller may decide this company's approvals",
+  request: { params: z.object({ companyId: z.string() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
 });
 
 registry.registerPath({
