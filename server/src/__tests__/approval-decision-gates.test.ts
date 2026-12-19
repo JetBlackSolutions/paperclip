@@ -137,12 +137,57 @@ describeDb("approval decisions through every door", { concurrent: false }, () =>
     expect((await db.select().from(budgetIncidents).where(eq(budgetIncidents.id, id.incident)))[0]!.status).toBe("open");
   });
 
-  it("lets an owner, or an operator an owner allowed, settle it", async () => {
-    for (const who of [owner, allowed]) {
+  // A new hard stop and the approval it opened, with fresh ids, so one person's success cannot pass for another's.
+  const freshStop = async () => {
+    const stop = { policy: randomUUID(), incident: randomUUID(), approval: randomUUID() };
+    await db.delete(budgetIncidents);
+    await db.delete(budgetPolicies);
+    await db.insert(approvals).values({ id: stop.approval, companyId: id.company, type: "budget_override_required", status: "pending", payload: {} });
+    const start = new Date(); start.setUTCDate(1); start.setUTCHours(0, 0, 0, 0);
+    const end = new Date(start); end.setUTCMonth(end.getUTCMonth() + 1);
+    await db.insert(budgetPolicies).values({
+      id: stop.policy, companyId: id.company, scopeType: "company", scopeId: id.company, windowKind: "calendar_month_utc", amount: 1000,
+    });
+    await db.insert(budgetIncidents).values({
+      id: stop.incident, companyId: id.company, policyId: stop.policy, scopeType: "company", scopeId: id.company, metric: "billed_cents",
+      windowKind: "calendar_month_utc", windowStart: start, windowEnd: end, thresholdType: "hard", amountLimit: 1000, amountObserved: 1200,
+      status: "open", approvalId: stop.approval,
+    });
+    return stop;
+  };
+  const settled = async (stop: { incident: string; approval: string }) => {
+    const [approval] = await db.select().from(approvals).where(eq(approvals.id, stop.approval));
+    const [incident] = await db.select().from(budgetIncidents).where(eq(budgetIncidents.id, stop.incident));
+    return { approval: approval!.status, decidedBy: approval!.decidedByUserId, incident: incident!.status };
+  };
+
+  for (const [name, who] of [["an owner", owner], ["an operator an owner allowed", allowed]] as const) {
+    it(`lets ${name} settle a hard stop by raising the budget and resuming`, async () => {
+      const stop = await freshStop();
+      expect(await settled(stop)).toEqual({ approval: "pending", decidedBy: null, incident: "open" });
+      const answer = await as(who).post(`/api/companies/${id.company}/budget-incidents/${stop.incident}/resolve`)
+        .send({ action: "raise_budget_and_resume", amount: 5000 });
+      expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+      expect(answer.body.status).toBe("resolved");
+      expect(await settled(stop)).toEqual({ approval: "approved", decidedBy: who.userId, incident: "resolved" });
+      expect((await db.select().from(budgetPolicies).where(eq(budgetPolicies.id, stop.policy)))[0]!.amount).toBe(5000);
+    });
+
+    it(`lets ${name} settle a hard stop by keeping the work paused`, async () => {
+      const stop = await freshStop();
+      const answer = await as(who).post(`/api/companies/${id.company}/budget-incidents/${stop.incident}/resolve`).send({ action: "keep_paused" });
+      expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+      expect(answer.body.status).toBe("dismissed");
+      expect(await settled(stop)).toEqual({ approval: "rejected", decidedBy: who.userId, incident: "dismissed" });
+    });
+
+    it(`lets ${name} raise the company budget past a hard stop, which settles its approval`, async () => {
+      const stop = await freshStop();
       const answer = await as(who).patch(`/api/companies/${id.company}/budgets`).send({ budgetMonthlyCents: 5000 });
-      expect(answer.status, JSON.stringify(answer.body)).not.toBe(403);
-    }
-  });
+      expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+      expect(await settled(stop)).toEqual({ approval: "approved", decidedBy: who.userId, incident: "resolved" });
+    });
+  }
 
   it("leaves budget changes that decide nothing to whoever could make them before", async () => {
     await db.update(budgetIncidents).set({ status: "resolved" });
