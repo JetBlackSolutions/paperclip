@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { foreignKey, index, pgTable, primaryKey, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 import { companies } from "./companies.js";
 
@@ -22,6 +23,10 @@ export const teamChatMembers = pgTable("team_chat_members", {
   companyId: uuid("company_id").notNull(),
   roomId: uuid("room_id").notNull(),
   userId: text("user_id").notNull(),
+  // Messages by others after (lastReadAt, lastReadMessageId), in history order, are unread for this member.
+  // A null id means every message at lastReadAt itself has been read.
+  lastReadAt: timestamp("last_read_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+  lastReadMessageId: uuid("last_read_message_id"),
 }, (table) => [
   primaryKey({ columns: [table.companyId, table.roomId, table.userId] }),
   foreignKey({
@@ -38,6 +43,8 @@ export const teamChatMessages = pgTable("team_chat_messages", {
   roomId: uuid("room_id").notNull(),
   authorUserId: text("author_user_id").notNull(),
   body: text("body").notNull(),
+  // Room members the author tagged with @. Validated against membership on send.
+  mentionedUserIds: text("mentioned_user_ids").array().notNull().default(sql`'{}'::text[]`),
   clientId: uuid("client_id").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
 }, (table) => [

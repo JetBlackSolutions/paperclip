@@ -1,13 +1,20 @@
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, inArray, isNull, lt, ne, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { authUsers, companyMemberships, teamChatMembers, teamChatMessages, teamChatRooms, type Db } from "@paperclipai/db";
-import type { NewTeamChatRoom, TeamChatContact, TeamChatMessage, TeamChatPage, TeamChatRoom, TeamChatRoomMembers } from "@paperclipai/shared";
+import type { NewTeamChatRoom, TeamChatAttention, TeamChatAttentionItem, TeamChatContact, TeamChatMessage, TeamChatPage, TeamChatRoom, TeamChatRoomMembers } from "@paperclipai/shared";
 import { badRequest, conflict, forbidden, notFound } from "../errors.js";
 import { logActivity, publishActivity, type ActivityPublication } from "./activity-log.js";
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 const PAGE_SIZE = 50;
 const MAX_DM_RECIPIENTS = 50;
+const PREVIEW_CHARACTERS = 140;
+const MAX_ATTENTION_ITEMS = 50;
+
+function preview(body: string) {
+  const line = body.replace(/\s+/g, " ").trim();
+  return line.length > PREVIEW_CHARACTERS ? `${line.slice(0, PREVIEW_CHARACTERS - 1)}…` : line;
+}
 
 function exactDmKey(participants: string[]) {
   const canonical = JSON.stringify([...participants].sort());
@@ -102,6 +109,35 @@ export function teamChatService(db: Db) {
     }, publications);
   }
 
+  // The read marker is a (time, message id) cursor in history order, so two
+  // messages in the same millisecond stay apart. A null id reads as the
+  // highest id: every message at the marker's time has been read.
+  const MAX_UUID = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+  function readMarker() {
+    return sql`(${teamChatMembers.lastReadAt}, coalesce(${teamChatMembers.lastReadMessageId}, ${MAX_UUID}::uuid))`;
+  }
+  function unreadAfterMarker() {
+    return sql`(${teamChatMessages.createdAt}, ${teamChatMessages.id}) > ${readMarker()}`;
+  }
+
+  /** Unread and @mention counts for the viewer in each room they belong to. */
+  async function unreadCounts(tx: Transaction, companyId: string, userId: string, roomIds: string[]) {
+    const counts = new Map<string, { unreadCount: number; mentionCount: number }>();
+    if (!roomIds.length) return counts;
+    const rows = await tx.select({
+      roomId: teamChatMessages.roomId,
+      unreadCount: sql<number>`count(*)`.mapWith(Number),
+      mentionCount: sql<number>`count(*) filter (where ${userId} = any(${teamChatMessages.mentionedUserIds}))`.mapWith(Number),
+    }).from(teamChatMessages)
+      .innerJoin(teamChatMembers, and(eq(teamChatMembers.companyId, teamChatMessages.companyId),
+        eq(teamChatMembers.roomId, teamChatMessages.roomId), eq(teamChatMembers.userId, userId)))
+      .where(and(eq(teamChatMessages.companyId, companyId), inArray(teamChatMessages.roomId, roomIds),
+        ne(teamChatMessages.authorUserId, userId), unreadAfterMarker()))
+      .groupBy(teamChatMessages.roomId);
+    for (const row of rows) counts.set(row.roomId, { unreadCount: row.unreadCount, mentionCount: row.mentionCount });
+    return counts;
+  }
+
   return {
     contacts(companyId: string, userId: string): Promise<TeamChatContact[]> {
       return db.transaction(async (tx) => {
@@ -133,9 +169,12 @@ export function teamChatService(db: Db) {
           names.push(peer.name ?? "Former member");
           namesByRoom.set(peer.roomId, names);
         }
+        const counts = await unreadCounts(tx, companyId, userId, rows.map((row) => row.id));
         return rows.map((row) => ({
           id: row.id, kind: row.kind, visibility: row.visibility ?? undefined, updatedAt: row.updatedAt.toISOString(),
           name: row.kind === "dm" ? (namesByRoom.get(row.id)?.join(", ") || "Former member") : (row.name ?? "Conversation"),
+          unreadCount: counts.get(row.id)?.unreadCount ?? 0,
+          mentionCount: counts.get(row.id)?.mentionCount ?? 0,
         }));
       });
     },
@@ -212,7 +251,7 @@ export function teamChatService(db: Db) {
           .where(and(eq(teamChatRooms.companyId, companyId), eq(teamChatRooms.kind, "channel"),
             eq(teamChatRooms.visibility, "company"), isNull(teamChatMembers.userId)))
           .orderBy(asc(teamChatRooms.name), asc(teamChatRooms.id));
-        return rows.map((row) => ({ id: row.id, kind: "channel", name: row.name ?? "Channel", visibility: "company", updatedAt: row.updatedAt.toISOString() }));
+        return rows.map((row) => ({ id: row.id, kind: "channel", name: row.name ?? "Channel", visibility: "company", updatedAt: row.updatedAt.toISOString(), unreadCount: 0, mentionCount: 0 }));
       });
     },
 
@@ -220,13 +259,14 @@ export function teamChatService(db: Db) {
       return db.transaction(async (tx) => {
         const membership = await activeUser(tx, companyId, userId);
         const room = await requireRoom(tx, companyId, roomId, userId);
-        if (room.kind === "dm") throw notFound("Group or channel not found");
+        // DM participants can see who is in it (for @mentions), but a DM's
+        // participant set is fixed: nobody manages or leaves it.
         const members = await tx.select({ userId: authUsers.id, name: authUsers.name }).from(teamChatMembers)
           .innerJoin(authUsers, eq(authUsers.id, teamChatMembers.userId))
           .innerJoin(companyMemberships, eq(companyMemberships.principalId, authUsers.id))
           .where(and(memberScope(companyId, roomId), activeMembership(companyId)))
           .orderBy(asc(authUsers.name), asc(authUsers.id));
-        return { canManage: canManageRoom(room, userId, membership.role), canLeave: true, members };
+        return { canManage: canManageRoom(room, userId, membership.role), canLeave: room.kind !== "dm", members };
       });
     },
 
@@ -297,7 +337,7 @@ export function teamChatService(db: Db) {
         if (before && !cursor) throw notFound("Message not found");
         const rows = await tx.select({
           id: teamChatMessages.id, authorUserId: teamChatMessages.authorUserId, authorName: authUsers.name,
-          body: teamChatMessages.body, createdAt: teamChatMessages.createdAt,
+          body: teamChatMessages.body, mentionedUserIds: teamChatMessages.mentionedUserIds, createdAt: teamChatMessages.createdAt,
         }).from(teamChatMessages)
           .leftJoin(authUsers, eq(authUsers.id, teamChatMessages.authorUserId))
           .where(and(messageScope(companyId, roomId), cursor ? or(
@@ -314,11 +354,25 @@ export function teamChatService(db: Db) {
       });
     },
 
-    send(companyId: string, roomId: string, userId: string, body: string, clientId: string): Promise<{ id: TeamChatMessage["id"] }> {
+    send(companyId: string, roomId: string, userId: string, body: string, clientId: string, mentionUserIds: readonly string[] = []): Promise<{ id: TeamChatMessage["id"] }> {
       return withAudit(async (tx, publications) => {
         await activeUser(tx, companyId, userId, true);
         await requireRoom(tx, companyId, roomId, userId);
-        const [created] = await tx.insert(teamChatMessages).values({ companyId, roomId, authorUserId: userId, body, clientId })
+        // Keep only tags of other people who are in this room now. A tag never
+        // grants access, so a non-member cannot be reached through a mention.
+        const requested = [...new Set(mentionUserIds)].filter((id) => id !== userId);
+        const mentionedUserIds = requested.length ? (await tx.select({ userId: teamChatMembers.userId }).from(teamChatMembers)
+          .innerJoin(companyMemberships, eq(companyMemberships.principalId, teamChatMembers.userId))
+          .where(and(memberScope(companyId, roomId), activeMembership(companyId), inArray(teamChatMembers.userId, requested))))
+          .map((row) => row.userId).sort() : [];
+        // Sends in a room take turns from here to commit, and each message is
+        // stamped after the one before it. So history order is commit order:
+        // a message can never land behind one a reader has already marked read.
+        await tx.select({ id: teamChatRooms.id }).from(teamChatRooms).where(roomScope(companyId, roomId)).for("no key update");
+        const createdAt = sql`greatest(date_trunc('milliseconds', clock_timestamp()),
+          (select max(${teamChatMessages.createdAt}) + interval '1 millisecond' from ${teamChatMessages}
+            where ${teamChatMessages.companyId} = ${companyId} and ${teamChatMessages.roomId} = ${roomId}))`;
+        const [created] = await tx.insert(teamChatMessages).values({ companyId, roomId, authorUserId: userId, body, mentionedUserIds, clientId, createdAt })
           .onConflictDoNothing({ target: [teamChatMessages.companyId, teamChatMessages.roomId, teamChatMessages.authorUserId, teamChatMessages.clientId] })
           .returning({ id: teamChatMessages.id, createdAt: teamChatMessages.createdAt });
         if (!created) {
@@ -331,6 +385,85 @@ export function teamChatService(db: Db) {
           .where(and(roomScope(companyId, roomId), lt(teamChatRooms.updatedAt, created.createdAt)));
         await audit(tx, publications, companyId, userId, "team_chat.message_sent", created.id);
         return { id: created.id };
+      });
+    },
+
+    /** Mark the room read through one message the viewer has seen. Never moves the marker back. */
+    markRead(companyId: string, roomId: string, userId: string, throughMessageId: string) {
+      return withAudit(async (tx, publications) => {
+        // Viewers can mark rooms read: it changes only their own state. Take the
+        // member row for update at once, so two tabs reading together queue
+        // instead of both holding share locks and deadlocking on the update.
+        await activeUser(tx, companyId, userId);
+        await requireRoom(tx, companyId, roomId, userId, "update");
+        const [message] = await tx.select({ id: teamChatMessages.id, createdAt: teamChatMessages.createdAt }).from(teamChatMessages)
+          .where(and(messageScope(companyId, roomId), eq(teamChatMessages.id, throughMessageId))).limit(1);
+        if (!message) throw notFound("Message not found");
+        const moved = await tx.update(teamChatMembers).set({ lastReadAt: message.createdAt, lastReadMessageId: message.id })
+          .where(and(memberScope(companyId, roomId), eq(teamChatMembers.userId, userId),
+            sql`${readMarker()} < (${message.createdAt.toISOString()}::timestamptz, ${message.id}::uuid)`))
+          .returning({ userId: teamChatMembers.userId });
+        // Like task read receipts, a read is a logged mutation. The event lets
+        // the reader's other open sessions clear their alerts at once.
+        if (moved.length) await audit(tx, publications, companyId, userId, "team_chat.read_marked", roomId);
+        return { id: roomId };
+      });
+    },
+
+    /** Unread DMs and unread @mentions for the Chat and Inbox alerts. */
+    attention(companyId: string, userId: string): Promise<TeamChatAttention> {
+      return db.transaction(async (tx) => {
+        await activeUser(tx, companyId, userId);
+        const rooms = await tx.select({ id: teamChatRooms.id, kind: teamChatRooms.kind, name: teamChatRooms.name })
+          .from(teamChatRooms)
+          .innerJoin(teamChatMembers, and(eq(teamChatMembers.companyId, teamChatRooms.companyId), eq(teamChatMembers.roomId, teamChatRooms.id)))
+          .where(and(eq(teamChatRooms.companyId, companyId), eq(teamChatMembers.userId, userId)));
+        const counts = await unreadCounts(tx, companyId, userId, rooms.map((room) => room.id));
+        const needsViewer = rooms.filter((room) => {
+          const count = counts.get(room.id);
+          return count && (count.mentionCount > 0 || (room.kind !== "channel" && count.unreadCount > 0));
+        });
+        if (!needsViewer.length) return { unreadRoomCount: counts.size, items: [] };
+        // The newest unread message that needs the viewer in each room: any
+        // message in a DM or group, a message that tags them in a channel.
+        const latest = await tx.selectDistinctOn([teamChatMessages.roomId], {
+          roomId: teamChatMessages.roomId, id: teamChatMessages.id, body: teamChatMessages.body,
+          createdAt: teamChatMessages.createdAt, authorName: authUsers.name,
+          mentionsViewer: sql<boolean>`${userId} = any(${teamChatMessages.mentionedUserIds})`,
+        }).from(teamChatMessages)
+          .innerJoin(teamChatRooms, and(eq(teamChatRooms.companyId, teamChatMessages.companyId), eq(teamChatRooms.id, teamChatMessages.roomId)))
+          .innerJoin(teamChatMembers, and(eq(teamChatMembers.companyId, teamChatMessages.companyId),
+            eq(teamChatMembers.roomId, teamChatMessages.roomId), eq(teamChatMembers.userId, userId)))
+          .leftJoin(authUsers, eq(authUsers.id, teamChatMessages.authorUserId))
+          .where(and(eq(teamChatMessages.companyId, companyId), inArray(teamChatMessages.roomId, needsViewer.map((room) => room.id)),
+            ne(teamChatMessages.authorUserId, userId), unreadAfterMarker(),
+            or(ne(teamChatRooms.kind, "channel"), sql`${userId} = any(${teamChatMessages.mentionedUserIds})`)))
+          .orderBy(teamChatMessages.roomId, desc(teamChatMessages.createdAt), desc(teamChatMessages.id));
+        const latestByRoom = new Map(latest.map((row) => [row.roomId, row]));
+        const dmIds = needsViewer.filter((room) => room.kind === "dm").map((room) => room.id);
+        const dmNames = dmIds.length ? await tx.select({ roomId: teamChatMembers.roomId, name: authUsers.name }).from(teamChatMembers)
+          .leftJoin(authUsers, eq(authUsers.id, teamChatMembers.userId))
+          .where(and(eq(teamChatMembers.companyId, companyId), ne(teamChatMembers.userId, userId), inArray(teamChatMembers.roomId, dmIds)))
+          .orderBy(asc(authUsers.name), asc(teamChatMembers.userId)) : [];
+        const namesByRoom = new Map<string, string[]>();
+        for (const row of dmNames) namesByRoom.set(row.roomId, [...(namesByRoom.get(row.roomId) ?? []), row.name ?? "Former member"]);
+        const items: TeamChatAttentionItem[] = [];
+        for (const room of needsViewer) {
+          const message = latestByRoom.get(room.id);
+          const count = counts.get(room.id)!;
+          if (!message) continue;
+          items.push({
+            roomId: room.id, kind: room.kind,
+            name: room.kind === "dm" ? (namesByRoom.get(room.id)?.join(", ") || "Former member") : (room.name ?? "Conversation"),
+            unreadCount: room.kind === "channel" ? count.mentionCount : count.unreadCount,
+            mentionCount: count.mentionCount,
+            latestMessageId: message.id, latestMentionsViewer: Boolean(message.mentionsViewer),
+            latestAuthorName: message.authorName ?? "Former member",
+            latestPreview: preview(message.body), latestAt: message.createdAt.toISOString(),
+          });
+        }
+        items.sort((a, b) => b.latestAt.localeCompare(a.latestAt) || b.roomId.localeCompare(a.roomId));
+        return { unreadRoomCount: counts.size, items: items.slice(0, MAX_ATTENTION_ITEMS) };
       });
     },
   };
