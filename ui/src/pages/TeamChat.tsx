@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { PEOPLE_CHAT_PATH } from "@/lib/company-routes";
@@ -141,8 +141,13 @@ function Conversation({ viewerId, companyId, room, contacts, canSend, fill, onLe
   const markRead = useAccountBoundMutation({
     mutationFn: (messageId: string) => teamChatApi.markRead(companyId, room.id, messageId),
     onError: (_error, messageId) => {
-      if (readThrough.current === messageId) readThrough.current = readAcknowledged.current;
-      readRetryTimer.current = window.setTimeout(() => setReadRetry((count) => count + 1), READ_RETRY_MS);
+      // Keep the failed message guarded until the retry deadline, so renders
+      // and scrolls in the meantime send nothing.
+      window.clearTimeout(readRetryTimer.current);
+      readRetryTimer.current = window.setTimeout(() => {
+        if (readThrough.current === messageId) readThrough.current = readAcknowledged.current;
+        setReadRetry((count) => count + 1);
+      }, READ_RETRY_MS);
     },
     onSuccess: (_result, messageId) => {
       readAcknowledged.current = messageId;
@@ -152,7 +157,10 @@ function Conversation({ viewerId, companyId, room, contacts, canSend, fill, onLe
       ]);
     },
   });
-  const markReadMutate = markRead.mutate;
+  // mutate changes identity on every render; a ref keeps it out of effect dependencies.
+  const markReadRef = useRef(markRead.mutate);
+  markReadRef.current = markRead.mutate;
+  const markReadMutate = useCallback((messageId: string) => markReadRef.current(messageId), []);
   const unread = room.unreadCount > 0;
   useEffect(() => {
     function readIfVisible() {

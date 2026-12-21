@@ -416,11 +416,12 @@ it("retries a read that failed, so the conversation does not stay unread", async
       expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
     });
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
-    await vi.waitFor(() => expect(fixture.markRead).toHaveBeenCalled());
-    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
-    // The first read failed; a later attempt goes through.
-    await vi.waitFor(() => expect(fixture.markRead.mock.calls.length).toBeGreaterThanOrEqual(2));
-    await vi.waitFor(() => expect(fixture.markRead.mock.results.some((result) => result.type === "return" && result.value instanceof Promise)).toBe(true));
+    await vi.waitFor(() => expect(fixture.markRead).toHaveBeenCalledTimes(1));
+    // Nothing is sent again before the retry deadline, however often the page renders.
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(fixture.markRead).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    await vi.waitFor(() => expect(fixture.markRead).toHaveBeenCalledTimes(2));
     expect(fixture.markRead).toHaveBeenLastCalledWith("company", "dm", "1");
   } finally {
     vi.useRealTimers();

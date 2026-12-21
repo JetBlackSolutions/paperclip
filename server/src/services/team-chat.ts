@@ -373,9 +373,11 @@ export function teamChatService(db: Db) {
     /** Mark the room read through one message the viewer has seen. Never moves the marker back. */
     markRead(companyId: string, roomId: string, userId: string, throughMessageId: string) {
       return withAudit(async (tx, publications) => {
-        // Viewers can mark rooms read: it changes only their own state.
+        // Viewers can mark rooms read: it changes only their own state. Take the
+        // member row for update at once, so two tabs reading together queue
+        // instead of both holding share locks and deadlocking on the update.
         await activeUser(tx, companyId, userId);
-        await requireRoom(tx, companyId, roomId, userId);
+        await requireRoom(tx, companyId, roomId, userId, "update");
         const [message] = await tx.select({ createdAt: teamChatMessages.createdAt }).from(teamChatMessages)
           .where(and(messageScope(companyId, roomId), eq(teamChatMessages.id, throughMessageId))).limit(1);
         if (!message) throw notFound("Message not found");
