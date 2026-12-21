@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { TeamChatInboxSection } from "../components/TeamChatInboxSection";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Loader2, Settings2, X } from "lucide-react";
 import type { Agent, AttentionItem } from "@paperclipai/shared";
@@ -258,6 +259,7 @@ export function DecisionQueuePage() {
           onSortOrderChange={updateSortOrder}
         />
       </div>
+      <TeamChatInboxSection />
 
       <div className="space-y-2">
         <DecisionQueueRail companyId={selectedCompanyId} activeQueueKey={queueKey} />

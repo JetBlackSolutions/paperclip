@@ -21,6 +21,9 @@ const fixture = vi.hoisted(() => ({
   discover: vi.fn(),
   join: vi.fn(),
   createRoom: vi.fn(),
+  members: vi.fn(),
+  markRead: vi.fn(),
+  attention: vi.fn(),
 }));
 vi.mock("../context/CompanyContext", () => ({ useCompany: () => ({ selectedCompanyId: "company" }) }));
 vi.mock("../hooks/useAgentChatEnabled", () => ({ useAgentChatEnabled: () => ({ enabled: false }) }));
@@ -36,6 +39,9 @@ beforeEach(() => {
   fixture.viewerId = "alice";
   vi.clearAllMocks();
   fixture.contacts.mockResolvedValue([{ userId: "bob", name: "Bob" }]);
+  fixture.members.mockResolvedValue({ canManage: false, canLeave: false, members: [{ userId: "alice", name: "Alice" }, { userId: "bob", name: "Bob" }] });
+  fixture.markRead.mockResolvedValue({ id: "dm" });
+  fixture.attention.mockResolvedValue({ unreadRoomCount: 0, items: [] });
   fixture.access.mockResolvedValue({ memberships: [{ companyId: "company", status: "active", membershipRole: "operator" }] });
   fixture.rooms.mockResolvedValue([{ id: "dm", name: "Bob", kind: "dm", updatedAt: "2026-01-01T00:00:00Z" }]);
   fixture.messages.mockResolvedValue({ messages: [
@@ -339,4 +345,41 @@ it("opens channel creation directly with private visibility as the default", asy
   expect(dialog.querySelector('input[placeholder="project-delivery"]')).not.toBeNull();
   expect(dialog.querySelector<HTMLSelectElement>("select")?.value).toBe("private");
   expect(dialog.textContent).not.toContain("Conversation type");
+});
+
+it("suggests people after @, tags the one picked, and marks the open conversation read", async () => {
+  fixture.rooms.mockResolvedValue([{ id: "dm", name: "Bob", kind: "dm", updatedAt: "2026-01-01T00:00:00Z", unreadCount: 1, mentionCount: 0 }]);
+  fixture.send.mockResolvedValue({ id: "2" });
+  await render();
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
+  });
+  // The unread count shows beside the conversation until it is opened.
+  expect(host.querySelector('[aria-label="1 unread message from Bob"]')).not.toBeNull();
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+  await waitForText("<b>plain text</b>");
+  await vi.waitFor(() => expect(fixture.markRead).toHaveBeenCalledWith("company", "dm", "1"));
+  const textarea = host.querySelector<HTMLTextAreaElement>("textarea#team-chat-message")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "@Bo");
+    textarea.setSelectionRange(3, 3);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await vi.waitFor(() => expect(host.querySelector('[role="listbox"] [role="option"]')?.textContent).toContain("Bob"));
+  // The person who is typing is never offered.
+  expect(host.querySelector('[role="listbox"]')?.textContent).not.toContain("Alice");
+  await act(async () => {
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  expect(textarea.value).toBe("@Bob ");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "@Bob are you there?");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  client.setQueryData(queryKeys.auth.session, { user: { id: "alice" } });
+  await act(async () => {
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  await vi.waitFor(() => expect(fixture.send).toHaveBeenCalledWith("company", "dm", "@Bob are you there?", expect.stringMatching(/^[0-9a-f-]{36}$/), ["bob"]));
 });

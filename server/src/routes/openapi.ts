@@ -70,6 +70,7 @@ import {
   sendChatMessageSchema,
   createTeamDmSchema,
   sendTeamChatMessageSchema,
+  markTeamChatReadSchema,
   teamChatPageSchema,
   createTeamChatRoomSchema,
   teamChatRoomMemberSchema,
@@ -6422,7 +6423,7 @@ registry.registerPath({
 registry.registerPath({
   method: "post", path: "/api/companies/{companyId}/team-chat/rooms/{roomId}/messages", tags: ["team-chat"],
   summary: "Send a message",
-  description: `${teamChatAccess} Only participants can send; viewers get 403. A retry with the same clientId and body returns the original message; a changed body returns 409. Message text is never written to logs or the activity log.`,
+  description: `${teamChatAccess} Only participants can send; viewers get 403. A retry with the same clientId and body returns the original message; a changed body returns 409. mentionUserIds lists people tagged with @; the server keeps only other current room members. Message text is never written to logs or the activity log.`,
   request: { params: teamChatRoomParams, body: jsonBody(sendTeamChatMessageSchema) },
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
 });
@@ -6453,8 +6454,8 @@ registry.registerPath({
 
 registry.registerPath({
   method: "get", path: "/api/companies/{companyId}/team-chat/rooms/{roomId}/members", tags: ["team-chat"],
-  summary: "List a group or channel's members",
-  description: `${teamChatAccess} Only participants can read the list. Also says whether the caller can manage or leave the room.`,
+  summary: "List a conversation's members",
+  description: `${teamChatAccess} Only participants can read the list. Also says whether the caller can manage or leave the room. A DM's participants are listed but cannot be managed or left.`,
   request: { params: teamChatRoomParams },
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
 });
@@ -6473,6 +6474,22 @@ registry.registerPath({
   description: `${teamChatAccess} Anyone can leave. A manager can remove others. A room left empty is deleted with its messages.`,
   request: { params: z.object({ companyId: z.string(), roomId: z.string().uuid(), targetUserId: z.string() }) },
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post", path: "/api/companies/{companyId}/team-chat/rooms/{roomId}/read", tags: ["team-chat"],
+  summary: "Mark a conversation read",
+  description: `${teamChatAccess} Marks the caller's own read position through one message in the room. It never moves back. Viewers can use it.`,
+  request: { params: teamChatRoomParams, body: jsonBody(markTeamChatReadSchema) },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "get", path: "/api/companies/{companyId}/team-chat/attention", tags: ["team-chat"],
+  summary: "List unread direct messages and mentions",
+  description: `${teamChatAccess} Returns how many of the caller's conversations have unread messages, and the unread DMs, groups and @mentions that need them, newest first, with a short preview.`,
+  request: { params: teamChatParams },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
 });
 
 // ─── Agent feedback ──────────────────────────────────────────────────────────

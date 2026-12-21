@@ -335,4 +335,51 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     await request(app).post(url("/dms")).set(as("viewer")).send({ recipientUserIds: [people.chris, people.alice] }).expect(403);
   });
 
+  it("keeps only room members as @mentions, counts unread and mentions per person, and clears them when read", async () => {
+    const name = `tagging-${randomUUID().slice(0, 8)}`;
+    const id = (await request(app).post(url("/rooms")).send({
+      kind: "channel", name, visibility: "private", memberUserIds: [people.chris, people.viewer],
+    }).expect(201)).body.id as string;
+    const sent = await request(app).post(url(`/rooms/${id}/messages`)).send({
+      body: "@chris can you look?", clientId: randomUUID(), mentionUserIds: [people.chris, people.guest, people.alice, people.chris],
+    }).expect(200);
+    const history = await request(app).get(url(`/rooms/${id}/messages`)).set(as("chris")).expect(200);
+    expect(history.body.messages).toEqual([expect.objectContaining({ id: sent.body.id, mentionedUserIds: [people.chris] })]);
+
+    const roomFor = async (actor: string) => (await request(app).get(url("/rooms")).set(as(actor)).expect(200)).body
+      .find((room: { id: string }) => room.id === id);
+    expect(await roomFor("alice")).toMatchObject({ unreadCount: 0, mentionCount: 0 });
+    expect(await roomFor("chris")).toMatchObject({ unreadCount: 1, mentionCount: 1 });
+    expect(await roomFor("viewer")).toMatchObject({ unreadCount: 1, mentionCount: 0 });
+
+    const attention = async (actor: string) => (await request(app).get(url("/attention")).set(as(actor)).expect(200)).body;
+    expect((await attention("chris")).items).toContainEqual(expect.objectContaining({
+      roomId: id, kind: "channel", name, mentionCount: 1, latestMessageId: sent.body.id, latestAuthorName: "alice",
+      latestPreview: "@chris can you look?",
+    }));
+    // A channel message that does not tag someone is unread for them, but not an alert.
+    const viewerAttention = await attention("viewer");
+    expect(viewerAttention.items.find((item: { roomId: string }) => item.roomId === id)).toBeUndefined();
+    expect(viewerAttention.unreadRoomCount).toBeGreaterThanOrEqual(1);
+
+    // A viewer can mark a room read, but only through a message in that room.
+    await request(app).post(url(`/rooms/${id}/read`)).set(as("viewer")).send({ throughMessageId: sent.body.id }).expect(200);
+    await request(app).post(url(`/rooms/${id}/read`)).set(as("chris")).send({ throughMessageId: randomUUID() }).expect(404);
+    await request(app).post(url(`/rooms/${id}/read`)).set(as("guest")).send({ throughMessageId: sent.body.id }).expect(403);
+    await request(app).post(url(`/rooms/${id}/read`)).set(as("chris")).send({ throughMessageId: sent.body.id }).expect(200);
+    expect(await roomFor("chris")).toMatchObject({ unreadCount: 0, mentionCount: 0 });
+    expect(await roomFor("viewer")).toMatchObject({ unreadCount: 0, mentionCount: 0 });
+    expect((await attention("chris")).items.find((item: { roomId: string }) => item.roomId === id)).toBeUndefined();
+
+    // Every unread direct message is an alert, tagged or not.
+    const dm = (await request(app).post(url("/dms")).send({ recipientUserIds: [people.chris] }).expect(200)).body.id as string;
+    const note = await request(app).post(url(`/rooms/${dm}/messages`)).send({ body: "Quick question", clientId: randomUUID() }).expect(200);
+    expect((await attention("chris")).items).toContainEqual(expect.objectContaining({
+      roomId: dm, kind: "dm", name: "alice", unreadCount: expect.any(Number), latestMessageId: note.body.id, mentionCount: 0,
+    }));
+    // Members of a DM can list one another for @ suggestions, but nobody manages or leaves it.
+    const members = await request(app).get(url(`/rooms/${dm}/members`)).set(as("chris")).expect(200);
+    expect(members.body).toMatchObject({ canManage: false, canLeave: false });
+    expect(members.body.members.map((member: { name: string }) => member.name)).toEqual(["alice", "chris"]);
+  });
 });

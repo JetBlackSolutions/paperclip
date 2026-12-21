@@ -1,8 +1,9 @@
-import { useId, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { Users } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CreateTeamChatRoom, TeamChatContact, TeamChatRoom } from "@paperclipai/shared";
 import { Button } from "@/components/ui/button";
-import { DialogFooter } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { describeError } from "@/api/errors";
 import { teamChatApi } from "../api/team-chat";
 import { useAccountBoundMutation } from "../hooks/useAccountBoundMutation";
@@ -98,54 +99,85 @@ export function TeamChatRoomPeople({ scope, room, contacts, onLeft }: {
   contacts: TeamChatContact[];
   onLeft: () => Promise<void>;
 }) {
-  const id = useId();
   const cache = useQueryClient();
   const [open, setOpen] = useState(false);
-  const [invite, setInvite] = useState("");
+  const [picked, setPicked] = useState<string[]>([]);
   const key = ["team-chat", scope.viewerId, scope.companyId, room.id, "members"] as const;
-  const members = useQuery({
-    queryKey: key, queryFn: () => teamChatApi.members(scope.companyId, room.id),
-    enabled: open, refetchInterval: open ? 8000 : false,
-  });
+  const members = useQuery({ queryKey: key, queryFn: () => teamChatApi.members(scope.companyId, room.id), retry: false });
   const memberIds = useMemo(() => new Set(members.data?.members.map((member) => member.userId)), [members.data]);
+  const addable = contacts.filter((person) => !memberIds.has(person.userId));
   const add = useAccountBoundMutation({
-    mutationFn: (target: string) => teamChatApi.addMember(scope.companyId, room.id, target),
+    // One request per person keeps each addition checked and audited on its own.
+    mutationFn: async (targets: string[]) => {
+      for (const target of targets) await teamChatApi.addMember(scope.companyId, room.id, target);
+    },
     onSuccess: async () => {
-      setInvite("");
+      setPicked([]);
       await cache.invalidateQueries({ queryKey: key });
     },
+    onError: () => cache.invalidateQueries({ queryKey: key }),
   });
   const remove = useAccountBoundMutation({
     mutationFn: (target: string) => teamChatApi.removeMember(scope.companyId, room.id, target),
     onSuccess: async (_result, target) => {
       if (target === scope.viewerId) {
+        setOpen(false);
         await Promise.all([onLeft(), cache.invalidateQueries({ queryKey: discoveryKey(scope) })]);
       } else await cache.invalidateQueries({ queryKey: key });
     },
   });
-  return <details className="rounded-md border border-border p-3" onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary className="cursor-pointer text-sm font-medium">People and access</summary>
-    <div className="mt-3 space-y-3">
-      <p className="text-sm text-muted-foreground">{room.visibility === "company" ? "Company members can find and join." : "Only invited people can open this conversation."}</p>
-      <ErrorText error={members.error ?? add.error ?? remove.error} />
-      {members.data?.members.map((member) => <div key={member.userId} className="flex items-center justify-between gap-2">
-        <span className="truncate text-sm">{member.name}</span>
-        {members.data?.canManage && member.userId !== scope.viewerId && <Button type="button" size="sm" variant="outline"
-          aria-label={`Remove ${member.name}`} disabled={remove.isPending} onClick={() => remove.mutate(member.userId)}>Remove</Button>}
-      </div>)}
-      {members.data?.canManage && <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => {
-        event.preventDefault();
-        if (invite && !add.isPending) add.mutate(invite);
-      }}>
-        <label className="text-sm" htmlFor={id}>Invite a person</label>
-        <select id={id} value={invite} onChange={(event) => setInvite(event.target.value)} className={control}>
-          <option value="">Choose a person</option>
-          {contacts.filter((person) => !memberIds.has(person.userId)).map((person) =>
-            <option key={person.userId} value={person.userId}>{person.name}</option>)}
-        </select>
-        <Button type="submit" size="sm" disabled={!invite || add.isPending}>Add</Button>
-      </form>}
-      {members.data?.canLeave && <Button type="button" variant="outline" size="sm" disabled={remove.isPending} onClick={() => remove.mutate(scope.viewerId)}>Leave conversation</Button>}
-    </div>
-  </details>;
+  const count = members.data?.members.length;
+  const label = room.kind === "channel" ? `#${room.name}` : room.name;
+  return <Dialog open={open} onOpenChange={(next) => { setOpen(next); if (!next) { setPicked([]); add.reset(); remove.reset(); } }}>
+    <DialogTrigger asChild>
+      <Button type="button" variant="outline" size="sm" className="shrink-0">
+        <Users aria-hidden="true" /><span className="hidden sm:inline">People and access</span><span className="sm:hidden">People</span>{count !== undefined ? ` (${count})` : ""}
+      </Button>
+    </DialogTrigger>
+    <DialogContent className="max-h-(--sz-team-chat-history-max) overflow-y-auto">
+      <DialogHeader>
+        <DialogTitle>People in {label}</DialogTitle>
+        <DialogDescription>{room.visibility === "company" ? "Anyone in the company can find and join this channel." : "Only people added here can open this conversation."}</DialogDescription>
+      </DialogHeader>
+      <div className="flex flex-col gap-4">
+        <ErrorText error={members.error ?? add.error ?? remove.error} />
+        {members.isPending && <p role="status" className="text-sm text-muted-foreground">Loading people…</p>}
+        {members.data && <ul aria-label="Members" className="flex flex-col gap-1">
+          {members.data.members.map((member) => <li key={member.userId} className="flex min-h-8 items-center justify-between gap-2">
+            <span className="truncate text-sm">{member.name}{member.userId === scope.viewerId ? " (you)" : ""}</span>
+            {members.data?.canManage && member.userId !== scope.viewerId && <Button type="button" size="sm" variant="ghost"
+              aria-label={`Remove ${member.name}`} disabled={remove.isPending} onClick={() => remove.mutate(member.userId)}>Remove</Button>}
+          </li>)}
+        </ul>}
+        {members.data?.canManage && <form className="flex flex-col gap-2" onSubmit={(event) => {
+          event.preventDefault();
+          if (picked.length && !add.isPending) add.mutate(picked);
+        }}>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-medium">Add people</h3>
+            {addable.length > 1 && <Button type="button" size="sm" variant="ghost" disabled={add.isPending}
+              onClick={() => add.mutate(addable.map((person) => person.userId))}>Add everyone ({addable.length})</Button>}
+          </div>
+          {addable.length === 0 ? <p className="text-sm text-muted-foreground">Everyone in the company is already here.</p>
+            : <fieldset className="flex max-h-40 flex-col gap-1 overflow-y-auto" disabled={add.isPending}>
+              <legend className="sr-only">Choose people to add</legend>
+              {addable.map((person) => <label key={person.userId} className="flex min-h-8 items-center gap-2 text-sm">
+                <input type="checkbox" checked={picked.includes(person.userId)} onChange={(event) => {
+                  const checked = event.target.checked;
+                  setPicked((previous) => checked ? [...previous, person.userId] : previous.filter((id) => id !== person.userId));
+                }} />
+                {person.name}
+              </label>)}
+            </fieldset>}
+          {addable.length > 0 && <div className="flex justify-end">
+            <Button type="submit" size="sm" disabled={!picked.length || add.isPending}>{add.isPending ? "Adding…" : picked.length > 1 ? `Add ${picked.length} people` : "Add"}</Button>
+          </div>}
+        </form>}
+        {members.data && !members.data.canManage && <p className="text-sm text-muted-foreground">The person who made this conversation, or a company owner or admin, can add people.</p>}
+      </div>
+      {members.data?.canLeave && <DialogFooter>
+        <Button type="button" variant="outline" disabled={remove.isPending} onClick={() => remove.mutate(scope.viewerId)}>Leave {room.kind === "channel" ? "channel" : "conversation"}</Button>
+      </DialogFooter>}
+    </DialogContent>
+  </Dialog>;
 }

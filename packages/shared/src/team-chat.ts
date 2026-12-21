@@ -8,7 +8,10 @@ export const createTeamDmSchema = z.union([
 export const sendTeamChatMessageSchema = z.object({
   body: z.string().trim().min(1).max(10_000),
   clientId: z.uuid(),
+  /** People tagged with @ in the body. The server keeps only current room members. */
+  mentionUserIds: z.array(teamChatUserIdSchema).max(50).optional(),
 }).strict();
+export const markTeamChatReadSchema = z.object({ throughMessageId: z.uuid() }).strict();
 export const teamChatPageSchema = z.object({ before: z.uuid().optional() }).strict();
 
 export interface TeamChatContact {
@@ -22,6 +25,10 @@ export interface TeamChatRoom {
   visibility?: "private" | "company";
   name: string;
   updatedAt: string;
+  /** Messages from other people since the viewer last read this room. */
+  unreadCount: number;
+  /** Unread messages that tag the viewer with @. */
+  mentionCount: number;
 }
 
 export interface TeamChatMessage {
@@ -29,7 +36,28 @@ export interface TeamChatMessage {
   authorUserId: string;
   authorName: string;
   body: string;
+  mentionedUserIds: string[];
   createdAt: string;
+}
+
+/** A conversation that needs the viewer: an unread direct message or an unread @mention. */
+export interface TeamChatAttentionItem {
+  roomId: string;
+  kind: "dm" | "group" | "channel";
+  name: string;
+  unreadCount: number;
+  mentionCount: number;
+  latestMessageId: string;
+  latestAuthorName: string;
+  latestPreview: string;
+  latestAt: string;
+}
+
+export interface TeamChatAttention {
+  /** Rooms with any unread message, for the Chat badge. */
+  unreadRoomCount: number;
+  /** Unread DMs and rooms where the viewer is tagged, newest first. */
+  items: TeamChatAttentionItem[];
 }
 
 export interface TeamChatPage {

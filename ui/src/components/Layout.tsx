@@ -35,6 +35,7 @@ import { AgentConversationsSidebar } from "./AgentConversationsSidebar";
 import { PEOPLE_CHAT_PATH } from "@/lib/company-routes";
 import { usePeopleChatAvailable } from "@/hooks/usePeopleChatAvailable";
 import { TeamChatRail } from "@/pages/TeamChat";
+import { TeamChatAlerts } from "@/hooks/useTeamChatAttention";
 import { useAgentChatEnabled } from "../hooks/useAgentChatEnabled";
 import { SidebarShell } from "./SidebarShell";
 import { SecondarySidebar } from "./SecondarySidebar";
@@ -278,7 +279,9 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
     hasSecondarySidebar && mobileContextualNav == null ? "contextual" : "workspace";
   const [mobileDrawerPane, setMobileDrawerPane] = useState<"workspace" | "contextual">(defaultMobileDrawerPane);
   const keepsPrimarySidebar = streamlinedUiEnabled && hasSecondarySidebar && (
-    isAgentChatRoute
+    // Every Chat page, people and channels included, keeps the company nav;
+    // its conversation list is drawn beside the conversation instead.
+    showChatRail
     || shellRoute.builtInContextualSurface === "agent"
     || isAppsRoute
     || isToolsRoute
@@ -563,6 +566,7 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
       </a>
       <WorktreeBanner />
       <DevRestartBanner devServer={health?.devServer} />
+      {peopleChatAvailable ? <TeamChatAlerts /> : null}
       <div className={cn("app-main-row min-h-0 flex-1", isMobile ? "w-full" : "flex overflow-clip")}>
         {!isMobile ? (
           <SidebarShell

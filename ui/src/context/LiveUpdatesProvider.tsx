@@ -1583,6 +1583,12 @@ function invalidateActivityQueries(
   const subtaskParents = Array.isArray(payload.recentSubtaskParentIds)
     ? payload.recentSubtaskParentIds.filter((id): id is string => typeof id === "string") : undefined;
   queryClient.invalidateQueries({ queryKey: queryKeys.activity(companyId) });
+  if (entityType === "team_chat") {
+    // The event carries no conversation details. Each viewer re-reads the
+    // rooms, history and alerts that they are allowed to see.
+    queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] === "team-chat" && query.queryKey[2] === companyId });
+    return;
+  }
   if (entityType === "issue" && (action === "issue.read_marked" || action === "issue.read_unmarked")) {
     // Audit views show read receipts, while unread state belongs to one person.
     if (entityId) {

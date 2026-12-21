@@ -1,4 +1,5 @@
 import { usePeopleChatAvailable } from "@/hooks/usePeopleChatAvailable";
+import { useTeamChatAttention } from "@/hooks/useTeamChatAttention";
 import { useCoordinatorWorkspaceEnabled } from "@/hooks/useCoordinatorWorkspaceEnabled";
 import { useMemo } from "react";
 import { useCoordinatorAttentionCount } from "@/hooks/useCoordinatorAttentionCount";
@@ -51,9 +52,12 @@ export function MobileBottomNav({ visible }: MobileBottomNavProps) {
   const peopleChatAvailable = usePeopleChatAvailable();
   const chatAvailable = agentChatEnabled || peopleChatAvailable;
   const { enabled: coordinatorWorkspaceEnabled } = useCoordinatorWorkspaceEnabled();
-  const inboxBadge = useInboxBadge(coordinatorWorkspaceEnabled ? null : selectedCompanyId);
+  const inboxBadgeCounts = useInboxBadge(coordinatorWorkspaceEnabled ? null : selectedCompanyId);
+  const teamChatAttention = useTeamChatAttention();
+  // Unread direct messages and @mentions reach the Inbox badge, as agent chat replies do.
+  const inboxBadge = { ...inboxBadgeCounts, inbox: inboxBadgeCounts.inbox + teamChatAttention.attentionCount };
   const { enabled: combinedInboxTasksEnabled } = useCombinedInboxTasksEnabled();
-  const attentionCount = useCoordinatorAttentionCount(selectedCompanyId, coordinatorWorkspaceEnabled);
+  const attentionCount = useCoordinatorAttentionCount(selectedCompanyId, coordinatorWorkspaceEnabled) + teamChatAttention.attentionCount;
   // Home is the company home (Responsibilities when that experiment is on).
   // Coordinator has no Home tab; it gains one only while Responsibilities is home.
   const { path: homePath } = useCompanyHomePath();

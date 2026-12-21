@@ -1,6 +1,6 @@
 import { Router, type Request } from "express";
 import type { Db } from "@paperclipai/db";
-import { createTeamChatRoomSchema, createTeamDmSchema, sendTeamChatMessageSchema, teamChatPageSchema, teamChatRoomMemberSchema, teamChatUserIdSchema } from "@paperclipai/shared";
+import { createTeamChatRoomSchema, createTeamDmSchema, markTeamChatReadSchema, sendTeamChatMessageSchema, teamChatPageSchema, teamChatRoomMemberSchema, teamChatUserIdSchema } from "@paperclipai/shared";
 import { z } from "zod";
 import { badRequest, forbidden } from "../errors.js";
 import { validate } from "../middleware/validate.js";
@@ -60,7 +60,17 @@ export function teamChatRoutes(db: Db, service = teamChatService(db)) {
 
   router.post("/companies/:companyId/team-chat/rooms/:roomId/messages", validate(sendTeamChatMessageSchema), async (req, res) => {
     const { companyId, userId } = context(req);
-    res.json(await service.send(companyId, resourceId(req.params.roomId), userId, req.body.body, req.body.clientId));
+    res.json(await service.send(companyId, resourceId(req.params.roomId), userId, req.body.body, req.body.clientId, req.body.mentionUserIds));
+  });
+
+  router.post("/companies/:companyId/team-chat/rooms/:roomId/read", validate(markTeamChatReadSchema), async (req, res) => {
+    const { companyId, userId } = context(req);
+    res.json(await service.markRead(companyId, resourceId(req.params.roomId), userId, req.body.throughMessageId));
+  });
+
+  router.get("/companies/:companyId/team-chat/attention", async (req, res) => {
+    const { companyId, userId } = context(req);
+    res.json(await service.attention(companyId, userId));
   });
 
 
