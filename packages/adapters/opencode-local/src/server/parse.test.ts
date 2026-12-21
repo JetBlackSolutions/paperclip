@@ -69,6 +69,34 @@ describe("parseOpenCodeJsonl", () => {
     expect(parsed.toolErrors).toEqual(["File not found: e2b-adapter-result.txt"]);
   });
 
+  it("marks only the text of the message that finished with stop as the final response", () => {
+    const event = (type: string, part: Record<string, unknown>) => JSON.stringify({ type, sessionID: "s", part });
+    const stdout = [
+      event("text", { messageID: "msg_1", text: "I'll fetch the task list first." }),
+      event("tool_use", { messageID: "msg_1", state: { status: "completed" } }),
+      event("step_finish", { messageID: "msg_1", reason: "tool-calls" }),
+      event("text", { messageID: "msg_2", text: "Here is what I found." }),
+      event("text", { messageID: "msg_2", text: "Two tasks are stale." }),
+      event("step_finish", { messageID: "msg_2", reason: "stop" }),
+    ].join("\n");
+
+    const parsed = parseOpenCodeJsonl(stdout);
+    expect(parsed.summary).toBe("I'll fetch the task list first.\n\nHere is what I found.\n\nTwo tasks are stale.");
+    expect(parsed.finalResponseText).toBe("Here is what I found.\n\nTwo tasks are stale.");
+
+    const progressOnly = [
+      event("text", { messageID: "msg_1", text: "I'll fetch the task list first." }),
+      event("step_finish", { messageID: "msg_1", reason: "tool-calls" }),
+    ].join("\n");
+    expect(parseOpenCodeJsonl(progressOnly).finalResponseText).toBeNull();
+
+    const unmatched = [
+      event("text", { messageID: "msg_1", text: "I'll fetch the task list first." }),
+      event("step_finish", { messageID: "msg_2", reason: "stop" }),
+    ].join("\n");
+    expect(parseOpenCodeJsonl(unmatched).finalResponseText).toBeNull();
+  });
+
   it("detects unknown session errors", () => {
     expect(isOpenCodeUnknownSessionError("Session not found: s_123", "")).toBe(true);
     expect(isOpenCodeUnknownSessionError("", "unknown session id")).toBe(true);
@@ -112,32 +140,32 @@ describe("OpenCode closing reply", () => {
 
   it("separates the closing reply from narration written before tool calls", () => {
     const parsed = parseOpenCodeJsonl(toolRun.join("\n"));
-    expect(parsed.finalResponse).toBe(answer);
+    expect(parsed.finalResponseText).toBe(answer);
     // The summary keeps every message, as before.
     expect(parsed.summary).toBe(`${narration}\n\n${answer}`);
   });
 
   it("joins the text parts of the closing step", () => {
     const stdout = [row("step_start"), row("text", { text: "Part one." }), row("text", { text: "Part two." }), row("step_finish", { reason: "stop" })].join("\n");
-    expect(parseOpenCodeJsonl(stdout).finalResponse).toBe("Part one.\n\nPart two.");
+    expect(parseOpenCodeJsonl(stdout).finalResponseText).toBe("Part one.\n\nPart two.");
   });
 
   it("takes the text of a last step that was left open, when it called no tool", () => {
     // Some OpenCode versions exit cleanly without the last step_finish.
-    expect(parseOpenCodeJsonl(toolRun.slice(0, 9).join("\n")).finalResponse).toBe(answer);
+    expect(parseOpenCodeJsonl(toolRun.slice(0, 9).join("\n")).finalResponseText).toBe(answer);
     // An open step that already called a tool is still working.
-    expect(parseOpenCodeJsonl(toolRun.slice(0, 3).join("\n")).finalResponse).toBeNull();
+    expect(parseOpenCodeJsonl(toolRun.slice(0, 3).join("\n")).finalResponseText).toBeNull();
     // A new step replaces an earlier closing reply.
-    expect(parseOpenCodeJsonl([...toolRun, row("step_start")].join("\n")).finalResponse).toBeNull();
+    expect(parseOpenCodeJsonl([...toolRun, row("step_start")].join("\n")).finalResponseText).toBeNull();
   });
 
   it("reports no closing reply when the run did not end on one", () => {
     // Stopped mid-work, cut off by the length limit, an empty closing step, and a stream with no step events.
-    expect(parseOpenCodeJsonl(toolRun.slice(0, 7).join("\n")).finalResponse).toBeNull();
-    expect(parseOpenCodeJsonl([row("step_start"), row("text", { text: "Cut o" }), row("step_finish", { reason: "length" })].join("\n")).finalResponse).toBeNull();
-    expect(parseOpenCodeJsonl([...toolRun.slice(0, 7), row("step_start"), row("step_finish", { reason: "stop" })].join("\n")).finalResponse).toBeNull();
-    expect(parseOpenCodeJsonl(row("text", { text: "done" })).finalResponse).toBeNull();
+    expect(parseOpenCodeJsonl(toolRun.slice(0, 7).join("\n")).finalResponseText).toBeNull();
+    expect(parseOpenCodeJsonl([row("step_start"), row("text", { text: "Cut o" }), row("step_finish", { reason: "length" })].join("\n")).finalResponseText).toBeNull();
+    expect(parseOpenCodeJsonl([...toolRun.slice(0, 7), row("step_start"), row("step_finish", { reason: "stop" })].join("\n")).finalResponseText).toBeNull();
+    expect(parseOpenCodeJsonl(row("text", { text: "done" })).finalResponseText).toBeNull();
     // Work that follows a "stop" step replaces it.
-    expect(parseOpenCodeJsonl([...toolRun, ...toolRun.slice(0, 4)].join("\n")).finalResponse).toBeNull();
+    expect(parseOpenCodeJsonl([...toolRun, ...toolRun.slice(0, 4)].join("\n")).finalResponseText).toBeNull();
   });
 });

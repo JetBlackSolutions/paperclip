@@ -27,10 +27,11 @@ export function parseOpenCodeJsonl(stdout: string) {
 export function createOpenCodeJsonlParser() {
   let sessionId: string | null = null;
   const messages: string[] = [];
-  // Text of the step in progress. A step that finishes with reason "stop" is
-  // the model's closing reply; steps that end in tool calls are narration.
-  let stepMessages: string[] = [];
-  let finalResponse: string | null = null;
+  // Text of the step in progress, with the message each part belongs to. A step
+  // that finishes with reason "stop" is the model's closing reply; steps that
+  // end in tool calls are narration.
+  let stepMessages: Array<{ messageId: string; text: string }> = [];
+  let finalResponseText: string | null = null;
   // Some OpenCode versions exit cleanly without the last step_finish. A step
   // left open with text and no tool call is then the closing reply.
   let stepOpen = false;
@@ -62,7 +63,7 @@ export function createOpenCodeJsonlParser() {
 
       if (type === "step_start") {
         stepMessages = [];
-        finalResponse = null;
+        finalResponseText = null;
         stepOpen = true;
         stepUsedTool = false;
         continue;
@@ -73,7 +74,7 @@ export function createOpenCodeJsonlParser() {
         const text = asString(part.text, "").trim();
         if (text) {
           messages.push(text);
-          stepMessages.push(text);
+          stepMessages.push({ messageId: asString(part.messageID, "").trim(), text });
         }
         continue;
       }
@@ -81,7 +82,14 @@ export function createOpenCodeJsonlParser() {
       if (type === "step_finish") {
         const part = parseObject(event.part);
         // Only the latest step counts: work after a "stop" step replaces it.
-        finalResponse = asString(part.reason, "") === "stop" ? stepMessages.join("\n\n").trim() || null : null;
+        // When the finish names its message, only that message's text is the reply.
+        const finishedMessageId = asString(part.messageID, "").trim();
+        const replyParts = finishedMessageId
+          ? stepMessages.filter((entry) => entry.messageId === finishedMessageId)
+          : stepMessages;
+        finalResponseText = asString(part.reason, "").trim() === "stop"
+          ? replyParts.map((entry) => entry.text).join("\n\n").trim() || null
+          : null;
         stepMessages = [];
         stepOpen = false;
         const tokens = parseObject(part.tokens);
@@ -121,7 +129,8 @@ export function createOpenCodeJsonlParser() {
       sessionId,
       summary: messages.join("\n\n").trim(),
       /** The closing reply alone, when the stream ended on a reply. Null otherwise. Use it only for a clean exit. */
-      finalResponse: finalResponse ?? (stepOpen && !stepUsedTool ? stepMessages.join("\n\n").trim() || null : null),
+      finalResponseText: finalResponseText
+        ?? (stepOpen && !stepUsedTool ? stepMessages.map((entry) => entry.text).join("\n\n").trim() || null : null),
       usage: { ...usage },
       usageReported,
       usageComplete: usageReported && !missingUsage,

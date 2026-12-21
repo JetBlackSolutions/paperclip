@@ -16,6 +16,7 @@ export interface LifecycleChangeOptions {
   version?: number;
   owner?: string;
   reason?: string;
+  responsibleUserId?: string | null;
   manualHoldOnly?: boolean;
 }
 
