@@ -48,6 +48,8 @@ export interface TeamChatAttentionItem {
   unreadCount: number;
   mentionCount: number;
   latestMessageId: string;
+  /** Whether that newest message tags the viewer. */
+  latestMentionsViewer: boolean;
   latestAuthorName: string;
   latestPreview: string;
   latestAt: string;

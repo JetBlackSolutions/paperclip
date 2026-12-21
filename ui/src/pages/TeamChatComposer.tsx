@@ -102,6 +102,8 @@ export function TeamChatComposer({ id, value, onChange, onSubmit, onPick, people
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    // Keys that confirm or move through IME composition belong to the IME.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (open) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
@@ -122,7 +124,7 @@ export function TeamChatComposer({ id, value, onChange, onSubmit, onPick, people
     }
     // Enter sends and Shift+Enter starts a new line, as in Slack. Leave
     // composition (IME) input alone.
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       onSubmit();
     }

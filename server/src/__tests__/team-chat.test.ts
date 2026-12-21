@@ -354,7 +354,7 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
 
     const attention = async (actor: string) => (await request(app).get(url("/attention")).set(as(actor)).expect(200)).body;
     expect((await attention("chris")).items).toContainEqual(expect.objectContaining({
-      roomId: id, kind: "channel", name, mentionCount: 1, latestMessageId: sent.body.id, latestAuthorName: "alice",
+      roomId: id, kind: "channel", name, mentionCount: 1, latestMessageId: sent.body.id, latestMentionsViewer: true, latestAuthorName: "alice",
       latestPreview: "@chris can you look?",
     }));
     // A channel message that does not tag someone is unread for them, but not an alert.
@@ -385,7 +385,13 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     const dm = (await request(app).post(url("/dms")).send({ recipientUserIds: [people.chris] }).expect(200)).body.id as string;
     const note = await request(app).post(url(`/rooms/${dm}/messages`)).send({ body: "Quick question", clientId: randomUUID() }).expect(200);
     expect((await attention("chris")).items).toContainEqual(expect.objectContaining({
-      roomId: dm, kind: "dm", name: "alice", unreadCount: expect.any(Number), latestMessageId: note.body.id, mentionCount: 0,
+      roomId: dm, kind: "dm", name: "alice", unreadCount: expect.any(Number), latestMessageId: note.body.id, mentionCount: 0, latestMentionsViewer: false,
+    }));
+    // A plain message after a tag is not announced as another mention.
+    await request(app).post(url(`/rooms/${dm}/messages`)).send({ body: "@chris see above", clientId: randomUUID(), mentionUserIds: [people.chris] }).expect(200);
+    const plain = await request(app).post(url(`/rooms/${dm}/messages`)).send({ body: "No rush", clientId: randomUUID() }).expect(200);
+    expect((await attention("chris")).items).toContainEqual(expect.objectContaining({
+      roomId: dm, latestMessageId: plain.body.id, mentionCount: 1, latestMentionsViewer: false,
     }));
     // Members of a DM can list one another for @ suggestions, but nobody manages or leaves it.
     const members = await request(app).get(url(`/rooms/${dm}/members`)).set(as("chris")).expect(200);

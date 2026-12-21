@@ -410,6 +410,7 @@ export function teamChatService(db: Db) {
         const latest = await tx.selectDistinctOn([teamChatMessages.roomId], {
           roomId: teamChatMessages.roomId, id: teamChatMessages.id, body: teamChatMessages.body,
           createdAt: teamChatMessages.createdAt, authorName: authUsers.name,
+          mentionsViewer: sql<boolean>`${userId} = any(${teamChatMessages.mentionedUserIds})`,
         }).from(teamChatMessages)
           .innerJoin(teamChatRooms, and(eq(teamChatRooms.companyId, teamChatMessages.companyId), eq(teamChatRooms.id, teamChatMessages.roomId)))
           .innerJoin(teamChatMembers, and(eq(teamChatMembers.companyId, teamChatMessages.companyId),
@@ -437,7 +438,8 @@ export function teamChatService(db: Db) {
             name: room.kind === "dm" ? (namesByRoom.get(room.id)?.join(", ") || "Former member") : (room.name ?? "Conversation"),
             unreadCount: room.kind === "channel" ? count.mentionCount : count.unreadCount,
             mentionCount: count.mentionCount,
-            latestMessageId: message.id, latestAuthorName: message.authorName ?? "Former member",
+            latestMessageId: message.id, latestMentionsViewer: Boolean(message.mentionsViewer),
+            latestAuthorName: message.authorName ?? "Former member",
             latestPreview: preview(message.body), latestAt: message.createdAt.toISOString(),
           });
         }

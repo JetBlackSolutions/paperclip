@@ -17,7 +17,7 @@ export function TeamChatInboxSection() {
     <ul className="flex flex-col divide-y divide-border rounded-md border border-border">
       {data.items.map((item) => {
         const place = item.kind === "channel" ? `#${item.name}` : item.name;
-        const Icon = item.mentionCount > 0 ? AtSign : MessageCircle;
+        const Icon = item.latestMentionsViewer ? AtSign : MessageCircle;
         return <li key={item.roomId}>
           <Link to={`${PEOPLE_CHAT_PATH}?room=${encodeURIComponent(item.roomId)}`}
             className="flex min-w-0 items-start gap-3 px-3 py-2.5 hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
@@ -25,12 +25,12 @@ export function TeamChatInboxSection() {
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="flex min-w-0 items-baseline gap-2">
                 <span className="truncate text-sm font-semibold">
-                  {item.mentionCount > 0 ? `${item.latestAuthorName} mentioned you${item.kind === "channel" ? ` in ${place}` : ""}` : place}
+                  {item.latestMentionsViewer ? `${item.latestAuthorName} mentioned you${item.kind === "channel" ? ` in ${place}` : ""}` : place}
                 </span>
                 <time dateTime={item.latestAt} className="shrink-0 text-xs text-muted-foreground">{formatDateTime(item.latestAt)}</time>
               </span>
               <span className="truncate text-sm text-muted-foreground">
-                {item.mentionCount > 0 || item.kind === "dm" ? "" : `${item.latestAuthorName}: `}{item.latestPreview}
+                {item.latestMentionsViewer || item.kind === "dm" ? "" : `${item.latestAuthorName}: `}{item.latestPreview}
               </span>
             </span>
             {item.unreadCount > 0 && <Badge variant="ghost"

@@ -369,6 +369,11 @@ it("suggests people after @, tags the one picked, and marks the open conversatio
   await vi.waitFor(() => expect(host.querySelector('[role="listbox"] [role="option"]')?.textContent).toContain("Bob"));
   // The person who is typing is never offered.
   expect(host.querySelector('[role="listbox"]')?.textContent).not.toContain("Alice");
+  // Enter that confirms IME composition leaves the text alone.
+  await act(async () => {
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true }));
+  });
+  expect(textarea.value).toBe("@Bo");
   await act(async () => {
     textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });

@@ -65,7 +65,7 @@ export function TeamChatAlerts() {
       const place = item.kind === "channel" ? `#${item.name}` : null;
       toast.pushToast({
         dedupeKey: `team-chat:${item.latestMessageId}`,
-        title: item.mentionCount > 0
+        title: item.latestMentionsViewer
           ? `${item.latestAuthorName} mentioned you${place ? ` in ${place}` : ""}`
           : `New message from ${item.latestAuthorName}`,
         body: item.latestPreview,
