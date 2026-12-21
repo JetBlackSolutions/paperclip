@@ -413,6 +413,14 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     await request(app).post(url(`/rooms/${dm}/read`)).set(as("chris")).send({ throughMessageId: first }).expect(200);
     expect(await dmFor("chris")).toMatchObject({ unreadCount: 0 });
     expect((await attention("chris")).items.find((item: { roomId: string }) => item.roomId === dm)).toBeUndefined();
+    // Sends to one room take turns, so each message is stamped strictly after the last
+    // and nothing can commit behind a message someone has already read.
+    const burst = await Promise.all(Array.from({ length: 8 }, (_, index) =>
+      request(app).post(url(`/rooms/${id}/messages`)).send({ body: `Burst ${index}`, clientId: randomUUID() })));
+    expect(burst.map((response) => response.status)).toEqual(Array(8).fill(200));
+    const stamps = (await db.select({ createdAt: teamChatMessages.createdAt }).from(teamChatMessages)
+      .where(eq(teamChatMessages.roomId, id))).map((row) => row.createdAt.getTime()).sort((a, b) => a - b);
+    expect(new Set(stamps).size).toBe(stamps.length);
     // Members of a DM can list one another for @ suggestions, but nobody manages or leaves it.
     const members = await request(app).get(url(`/rooms/${dm}/members`)).set(as("chris")).expect(200);
     expect(members.body).toMatchObject({ canManage: false, canLeave: false });

@@ -365,7 +365,14 @@ export function teamChatService(db: Db) {
           .innerJoin(companyMemberships, eq(companyMemberships.principalId, teamChatMembers.userId))
           .where(and(memberScope(companyId, roomId), activeMembership(companyId), inArray(teamChatMembers.userId, requested))))
           .map((row) => row.userId).sort() : [];
-        const [created] = await tx.insert(teamChatMessages).values({ companyId, roomId, authorUserId: userId, body, mentionedUserIds, clientId })
+        // Sends in a room take turns from here to commit, and each message is
+        // stamped after the one before it. So history order is commit order:
+        // a message can never land behind one a reader has already marked read.
+        await tx.select({ id: teamChatRooms.id }).from(teamChatRooms).where(roomScope(companyId, roomId)).for("no key update");
+        const createdAt = sql`greatest(date_trunc('milliseconds', clock_timestamp()),
+          (select max(${teamChatMessages.createdAt}) + interval '1 millisecond' from ${teamChatMessages}
+            where ${teamChatMessages.companyId} = ${companyId} and ${teamChatMessages.roomId} = ${roomId}))`;
+        const [created] = await tx.insert(teamChatMessages).values({ companyId, roomId, authorUserId: userId, body, mentionedUserIds, clientId, createdAt })
           .onConflictDoNothing({ target: [teamChatMessages.companyId, teamChatMessages.roomId, teamChatMessages.authorUserId, teamChatMessages.clientId] })
           .returning({ id: teamChatMessages.id, createdAt: teamChatMessages.createdAt });
         if (!created) {

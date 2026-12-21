@@ -34,6 +34,8 @@ export function useTeamChatAttention() {
   return {
     data,
     loaded: query.isSuccess,
+    /** Whose alerts these are: a new person or company starts a new baseline. */
+    scope: `${viewerId ?? "none"}:${selectedCompanyId ?? "none"}`,
     /** Conversations that need the person, for the Inbox badge. */
     attentionCount: data.items.length,
     /** Conversations with anything unread, for the Chat badge. */
@@ -46,19 +48,20 @@ export function useTeamChatAttention() {
  * conversation is already on screen. Mount once, in the app shell.
  */
 export function TeamChatAlerts() {
-  const { data, loaded } = useTeamChatAttention();
+  const { data, loaded, scope } = useTeamChatAttention();
   const toast = useOptionalToastActions();
   const { pathname } = useLocation();
   const [params] = useSearchParams();
   const openRoomId = pathname.replace(/\/$/, "").endsWith(PEOPLE_CHAT_PATH) ? params.get("room") : null;
-  // Latest message already announced (or present on first load) per room.
-  const seen = useRef<Map<string, string> | null>(null);
+  // Latest message already announced (or present on first load) per room, for
+  // one person in one company.
+  const seen = useRef<{ scope: string; latest: Map<string, string> } | null>(null);
   useEffect(() => {
     if (!loaded) return;
-    const previous = seen.current;
-    const next = new Map(data.items.map((item) => [item.roomId, item.latestMessageId]));
-    seen.current = next;
-    // The first answer is what was already waiting; the Inbox and badges show it.
+    const previous = seen.current?.scope === scope ? seen.current.latest : null;
+    seen.current = { scope, latest: new Map(data.items.map((item) => [item.roomId, item.latestMessageId])) };
+    // The first answer for a person and company is what was already waiting;
+    // the Inbox and badges show it.
     if (!previous || !toast) return;
     for (const item of data.items) {
       if (previous.get(item.roomId) === item.latestMessageId || item.roomId === openRoomId) continue;
@@ -72,6 +75,6 @@ export function TeamChatAlerts() {
         action: { label: "Open chat", href: `${PEOPLE_CHAT_PATH}?room=${encodeURIComponent(item.roomId)}` },
       });
     }
-  }, [data, loaded, openRoomId, toast]);
+  }, [data, loaded, scope, openRoomId, toast]);
   return null;
 }
