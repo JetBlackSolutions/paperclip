@@ -23,8 +23,10 @@ export const teamChatMembers = pgTable("team_chat_members", {
   companyId: uuid("company_id").notNull(),
   roomId: uuid("room_id").notNull(),
   userId: text("user_id").notNull(),
-  // Messages by others after this time are unread for this member.
+  // Messages by others after (lastReadAt, lastReadMessageId), in history order, are unread for this member.
+  // A null id means every message at lastReadAt itself has been read.
   lastReadAt: timestamp("last_read_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+  lastReadMessageId: uuid("last_read_message_id"),
 }, (table) => [
   primaryKey({ columns: [table.companyId, table.roomId, table.userId] }),
   foreignKey({

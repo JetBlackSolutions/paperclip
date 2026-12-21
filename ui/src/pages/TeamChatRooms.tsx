@@ -108,8 +108,12 @@ export function TeamChatRoomPeople({ scope, room, contacts, onLeft }: {
   const addable = contacts.filter((person) => !memberIds.has(person.userId));
   const add = useAccountBoundMutation({
     // One request per person keeps each addition checked and audited on its own.
-    mutationFn: async (targets: string[]) => {
-      for (const target of targets) await teamChatApi.addMember(scope.companyId, room.id, target);
+    // Recheck the signed-in account before each one, so a switch mid-way stops the rest.
+    mutationFn: async (targets: string[], { assertCurrentAccount }) => {
+      for (const target of targets) {
+        assertCurrentAccount();
+        await teamChatApi.addMember(scope.companyId, room.id, target);
+      }
     },
     onSuccess: async () => {
       setPicked([]);

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { authUsers, companyMemberships, teamChatMembers, teamChatMessages, teamChatRooms, type Db } from "@paperclipai/db";
 import type { NewTeamChatRoom, TeamChatAttention, TeamChatAttentionItem, TeamChatContact, TeamChatMessage, TeamChatPage, TeamChatRoom, TeamChatRoomMembers } from "@paperclipai/shared";
 import { badRequest, conflict, forbidden, notFound } from "../errors.js";
@@ -109,6 +109,17 @@ export function teamChatService(db: Db) {
     }, publications);
   }
 
+  // The read marker is a (time, message id) cursor in history order, so two
+  // messages in the same millisecond stay apart. A null id reads as the
+  // highest id: every message at the marker's time has been read.
+  const MAX_UUID = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+  function readMarker() {
+    return sql`(${teamChatMembers.lastReadAt}, coalesce(${teamChatMembers.lastReadMessageId}, ${MAX_UUID}::uuid))`;
+  }
+  function unreadAfterMarker() {
+    return sql`(${teamChatMessages.createdAt}, ${teamChatMessages.id}) > ${readMarker()}`;
+  }
+
   /** Unread and @mention counts for the viewer in each room they belong to. */
   async function unreadCounts(tx: Transaction, companyId: string, userId: string, roomIds: string[]) {
     const counts = new Map<string, { unreadCount: number; mentionCount: number }>();
@@ -121,7 +132,7 @@ export function teamChatService(db: Db) {
       .innerJoin(teamChatMembers, and(eq(teamChatMembers.companyId, teamChatMessages.companyId),
         eq(teamChatMembers.roomId, teamChatMessages.roomId), eq(teamChatMembers.userId, userId)))
       .where(and(eq(teamChatMessages.companyId, companyId), inArray(teamChatMessages.roomId, roomIds),
-        ne(teamChatMessages.authorUserId, userId), gt(teamChatMessages.createdAt, teamChatMembers.lastReadAt)))
+        ne(teamChatMessages.authorUserId, userId), unreadAfterMarker()))
       .groupBy(teamChatMessages.roomId);
     for (const row of rows) counts.set(row.roomId, { unreadCount: row.unreadCount, mentionCount: row.mentionCount });
     return counts;
@@ -378,11 +389,12 @@ export function teamChatService(db: Db) {
         // instead of both holding share locks and deadlocking on the update.
         await activeUser(tx, companyId, userId);
         await requireRoom(tx, companyId, roomId, userId, "update");
-        const [message] = await tx.select({ createdAt: teamChatMessages.createdAt }).from(teamChatMessages)
+        const [message] = await tx.select({ id: teamChatMessages.id, createdAt: teamChatMessages.createdAt }).from(teamChatMessages)
           .where(and(messageScope(companyId, roomId), eq(teamChatMessages.id, throughMessageId))).limit(1);
         if (!message) throw notFound("Message not found");
-        const moved = await tx.update(teamChatMembers).set({ lastReadAt: message.createdAt })
-          .where(and(memberScope(companyId, roomId), eq(teamChatMembers.userId, userId), lt(teamChatMembers.lastReadAt, message.createdAt)))
+        const moved = await tx.update(teamChatMembers).set({ lastReadAt: message.createdAt, lastReadMessageId: message.id })
+          .where(and(memberScope(companyId, roomId), eq(teamChatMembers.userId, userId),
+            sql`${readMarker()} < (${message.createdAt.toISOString()}::timestamptz, ${message.id}::uuid)`))
           .returning({ userId: teamChatMembers.userId });
         // Like task read receipts, a read is a logged mutation. The event lets
         // the reader's other open sessions clear their alerts at once.
@@ -417,7 +429,7 @@ export function teamChatService(db: Db) {
             eq(teamChatMembers.roomId, teamChatMessages.roomId), eq(teamChatMembers.userId, userId)))
           .leftJoin(authUsers, eq(authUsers.id, teamChatMessages.authorUserId))
           .where(and(eq(teamChatMessages.companyId, companyId), inArray(teamChatMessages.roomId, needsViewer.map((room) => room.id)),
-            ne(teamChatMessages.authorUserId, userId), gt(teamChatMessages.createdAt, teamChatMembers.lastReadAt),
+            ne(teamChatMessages.authorUserId, userId), unreadAfterMarker(),
             or(ne(teamChatRooms.kind, "channel"), sql`${userId} = any(${teamChatMessages.mentionedUserIds})`)))
           .orderBy(teamChatMessages.roomId, desc(teamChatMessages.createdAt), desc(teamChatMessages.id));
         const latestByRoom = new Map(latest.map((row) => [row.roomId, row]));

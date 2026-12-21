@@ -4,7 +4,7 @@ import request from "supertest";
 import { ZodError } from "zod";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { activityLog, applyPendingMigrations, authUsers, companies, companyMemberships, createDb, heartbeatRuns } from "@paperclipai/db";
+import { activityLog, applyPendingMigrations, authUsers, companies, companyMemberships, createDb, heartbeatRuns, teamChatMessages } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database.js";
 import { teamChatRoutes } from "../routes/team-chat.js";
@@ -393,6 +393,26 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     expect((await attention("chris")).items).toContainEqual(expect.objectContaining({
       roomId: dm, latestMessageId: plain.body.id, mentionCount: 1, latestMentionsViewer: false,
     }));
+    // Two messages in the same millisecond stay apart: reading the first leaves the second unread.
+    await request(app).post(url(`/rooms/${dm}/read`)).set(as("chris")).send({ throughMessageId: plain.body.id }).expect(200);
+    const tieA = await request(app).post(url(`/rooms/${dm}/messages`)).send({ body: "One", clientId: randomUUID() }).expect(200);
+    const tieB = await request(app).post(url(`/rooms/${dm}/messages`)).send({ body: "Two", clientId: randomUUID() }).expect(200);
+    const sameTime = new Date(Date.now() + 60_000);
+    await db.update(teamChatMessages).set({ createdAt: sameTime })
+      .where(and(eq(teamChatMessages.roomId, dm), eq(teamChatMessages.body, "One")));
+    await db.update(teamChatMessages).set({ createdAt: sameTime })
+      .where(and(eq(teamChatMessages.roomId, dm), eq(teamChatMessages.body, "Two")));
+    const [first, second] = [tieA.body.id as string, tieB.body.id as string].sort();
+    const dmFor = async (actor: string) => (await request(app).get(url("/rooms")).set(as(actor)).expect(200)).body
+      .find((room: { id: string }) => room.id === dm);
+    await request(app).post(url(`/rooms/${dm}/read`)).set(as("chris")).send({ throughMessageId: first }).expect(200);
+    expect(await dmFor("chris")).toMatchObject({ unreadCount: 1 });
+    expect((await attention("chris")).items).toContainEqual(expect.objectContaining({ roomId: dm, latestMessageId: second }));
+    await request(app).post(url(`/rooms/${dm}/read`)).set(as("chris")).send({ throughMessageId: second }).expect(200);
+    // Reading the earlier one again never moves the marker back.
+    await request(app).post(url(`/rooms/${dm}/read`)).set(as("chris")).send({ throughMessageId: first }).expect(200);
+    expect(await dmFor("chris")).toMatchObject({ unreadCount: 0 });
+    expect((await attention("chris")).items.find((item: { roomId: string }) => item.roomId === dm)).toBeUndefined();
     // Members of a DM can list one another for @ suggestions, but nobody manages or leaves it.
     const members = await request(app).get(url(`/rooms/${dm}/members`)).set(as("chris")).expect(200);
     expect(members.body).toMatchObject({ canManage: false, canLeave: false });
