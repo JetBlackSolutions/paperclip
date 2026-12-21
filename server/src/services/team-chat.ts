@@ -372,15 +372,19 @@ export function teamChatService(db: Db) {
 
     /** Mark the room read through one message the viewer has seen. Never moves the marker back. */
     markRead(companyId: string, roomId: string, userId: string, throughMessageId: string) {
-      return db.transaction(async (tx) => {
+      return withAudit(async (tx, publications) => {
         // Viewers can mark rooms read: it changes only their own state.
         await activeUser(tx, companyId, userId);
         await requireRoom(tx, companyId, roomId, userId);
         const [message] = await tx.select({ createdAt: teamChatMessages.createdAt }).from(teamChatMessages)
           .where(and(messageScope(companyId, roomId), eq(teamChatMessages.id, throughMessageId))).limit(1);
         if (!message) throw notFound("Message not found");
-        await tx.update(teamChatMembers).set({ lastReadAt: message.createdAt })
-          .where(and(memberScope(companyId, roomId), eq(teamChatMembers.userId, userId), lt(teamChatMembers.lastReadAt, message.createdAt)));
+        const moved = await tx.update(teamChatMembers).set({ lastReadAt: message.createdAt })
+          .where(and(memberScope(companyId, roomId), eq(teamChatMembers.userId, userId), lt(teamChatMembers.lastReadAt, message.createdAt)))
+          .returning({ userId: teamChatMembers.userId });
+        // Like task read receipts, a read is a logged mutation. The event lets
+        // the reader's other open sessions clear their alerts at once.
+        if (moved.length) await audit(tx, publications, companyId, userId, "team_chat.read_marked", roomId);
         return { id: roomId };
       });
     },

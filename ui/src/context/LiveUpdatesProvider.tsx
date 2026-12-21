@@ -1585,8 +1585,11 @@ function invalidateActivityQueries(
   queryClient.invalidateQueries({ queryKey: queryKeys.activity(companyId) });
   if (entityType === "team_chat") {
     // The event carries no conversation details. Each viewer re-reads the
-    // rooms, history and alerts that they are allowed to see.
-    queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] === "team-chat" && query.queryKey[2] === companyId });
+    // rooms, history and alerts that they are allowed to see. A read receipt
+    // changes only counts, so it skips message history and member lists.
+    const countsOnly = action === "team_chat.read_marked";
+    queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] === "team-chat" && query.queryKey[2] === companyId
+      && (!countsOnly || query.queryKey[3] === "rooms" || query.queryKey[3] === "attention") });
     return;
   }
   if (entityType === "issue" && (action === "issue.read_marked" || action === "issue.read_unmarked")) {

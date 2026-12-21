@@ -11,36 +11,52 @@ export function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Matches "@Name" in a body, ending at a word boundary. */
-export function mentionPattern(name: string) {
-  return new RegExp(`(^|[^\\p{L}\\p{N}_])@${escapeRegExp(name)}(?![\\p{L}\\p{N}_])`, "iu");
-}
+const WORD_CHARACTER = /[\p{L}\p{N}_]/u;
 
 /**
- * People tagged in a body, by full name or by an unambiguous first name.
- * Typing "@Matthew" by hand tags Matthew as if picked from the list.
+ * People tagged in a body. Each "@" takes the longest member name that
+ * follows it, so "@Ann Marie" tags Ann Marie and not Ann. A name picked from
+ * the suggestions tags exactly the person picked, even when two members share
+ * it. A typed name tags someone only when one member has that name, or that
+ * first name, so "@Matthew" typed by hand tags Matthew.
  */
-export function resolveMentions(body: string, people: readonly TeamChatContact[], viewerId: string) {
+export function resolveMentions(body: string, people: readonly TeamChatContact[], viewerId: string, picked: readonly TeamChatContact[] = []) {
   const others = people.filter((person) => person.userId !== viewerId && person.name.trim());
-  const firstNames = new Map<string, number>();
+  const memberIds = new Set(others.map((person) => person.userId));
+  const fullNames = new Map<string, string[]>();
+  const firstNames = new Map<string, string[]>();
   for (const person of others) {
-    const first = person.name.trim().split(/\s+/)[0]!.toLowerCase();
-    firstNames.set(first, (firstNames.get(first) ?? 0) + 1);
-  }
-  const ids = new Set<string>();
-  for (const person of others) {
-    const name = person.name.trim();
+    const name = person.name.trim().toLowerCase();
+    fullNames.set(name, [...(fullNames.get(name) ?? []), person.userId]);
     const first = name.split(/\s+/)[0]!;
-    if (mentionPattern(name).test(body) || (firstNames.get(first.toLowerCase()) === 1 && mentionPattern(first).test(body))) {
-      ids.add(person.userId);
-    }
+    if (first !== name) firstNames.set(first, [...(firstNames.get(first) ?? []), person.userId]);
+  }
+  const pickedByName = new Map<string, Set<string>>();
+  for (const person of picked) {
+    if (!memberIds.has(person.userId)) continue;
+    const name = person.name.trim().toLowerCase();
+    pickedByName.set(name, (pickedByName.get(name) ?? new Set()).add(person.userId));
+  }
+  const keys = [...new Set([...fullNames.keys(), ...firstNames.keys()])].sort((a, b) => b.length - a.length);
+  const lower = body.toLowerCase();
+  const ids = new Set<string>();
+  for (let at = lower.indexOf("@"); at >= 0; at = lower.indexOf("@", at + 1)) {
+    if (at > 0 && WORD_CHARACTER.test(body[at - 1]!)) continue;
+    const rest = lower.slice(at + 1);
+    const key = keys.find((name) => rest.startsWith(name) && !WORD_CHARACTER.test(rest[name.length] ?? ""));
+    if (!key) continue;
+    const chosen = pickedByName.get(key);
+    const matches = chosen ? [...chosen] : fullNames.get(key) ?? firstNames.get(key) ?? [];
+    if (chosen || matches.length === 1) for (const id of matches) ids.add(id);
   }
   return [...ids];
 }
 
 /** Message box with Slack-style @ suggestions for the people in this conversation. */
-export function TeamChatComposer({ id, value, onChange, onSubmit, people, viewerId, placeholder, disabled }: {
+export function TeamChatComposer({ id, value, onChange, onSubmit, onPick, people, viewerId, placeholder, disabled }: {
   id: string;
+  /** Called with each person picked from the suggestions. */
+  onPick?: (person: TeamChatContact) => void;
   value: string;
   onChange: (value: string) => void;
   onSubmit: () => void;
@@ -76,6 +92,7 @@ export function TeamChatComposer({ id, value, onChange, onSubmit, people, viewer
     const next = `${value.slice(0, start)}@${person.name} ${value.slice(caret)}`;
     const position = start + person.name.length + 2;
     onChange(next);
+    onPick?.(person);
     setIndex(0);
     requestAnimationFrame(() => {
       area.current?.focus();

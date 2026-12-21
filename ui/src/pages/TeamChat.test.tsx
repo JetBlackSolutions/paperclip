@@ -383,3 +383,46 @@ it("suggests people after @, tags the one picked, and marks the open conversatio
   });
   await vi.waitFor(() => expect(fixture.send).toHaveBeenCalledWith("company", "dm", "@Bob are you there?", expect.stringMatching(/^[0-9a-f-]{36}$/), ["bob"]));
 });
+
+it("tags only the person picked when two people share a name, and the longest typed name", async () => {
+  const { resolveMentions } = await import("./TeamChatComposer");
+  const people = [
+    { userId: "alice", name: "Alice" },
+    { userId: "ann", name: "Ann" },
+    { userId: "ann-marie", name: "Ann Marie" },
+    { userId: "sam-1", name: "Sam Lee" },
+    { userId: "sam-2", name: "Sam Lee" },
+    { userId: "matt", name: "Matthew Cole" },
+  ];
+  expect(resolveMentions("@Ann Marie can you look?", people, "alice")).toEqual(["ann-marie"]);
+  expect(resolveMentions("@Ann can you look?", people, "alice")).toEqual(["ann"]);
+  // Two members share the name, so a typed name tags nobody, and a pick tags the one picked.
+  expect(resolveMentions("@Sam Lee hi", people, "alice")).toEqual([]);
+  expect(resolveMentions("@Sam Lee hi", people, "alice", [{ userId: "sam-2", name: "Sam Lee" }])).toEqual(["sam-2"]);
+  // A unique first name tags; an email address and the writer never do.
+  expect(resolveMentions("@Matthew ping", people, "alice")).toEqual(["matt"]);
+  expect(resolveMentions("mail ann@example.test", people, "alice")).toEqual([]);
+  expect(resolveMentions("@Alice note to self", people, "alice")).toEqual([]);
+});
+
+it("retries a read that failed, so the conversation does not stay unread", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    fixture.rooms.mockResolvedValue([{ id: "dm", name: "Bob", kind: "dm", updatedAt: "2026-01-01T00:00:00Z", unreadCount: 1, mentionCount: 0 }]);
+    fixture.markRead.mockRejectedValueOnce(new Error("Network hiccup")).mockResolvedValue({ id: "dm" });
+    await render();
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(host.querySelector('[aria-label="Direct messages"] button')).not.toBeNull();
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Direct messages"] button')!.click());
+    await vi.waitFor(() => expect(fixture.markRead).toHaveBeenCalled());
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    // The first read failed; a later attempt goes through.
+    await vi.waitFor(() => expect(fixture.markRead.mock.calls.length).toBeGreaterThanOrEqual(2));
+    await vi.waitFor(() => expect(fixture.markRead.mock.results.some((result) => result.type === "return" && result.value instanceof Promise)).toBe(true));
+    expect(fixture.markRead).toHaveBeenLastCalledWith("company", "dm", "1");
+  } finally {
+    vi.useRealTimers();
+  }
+});

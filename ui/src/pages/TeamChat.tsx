@@ -36,6 +36,7 @@ function ErrorText({ error }: { error: unknown }) {
 }
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
+const READ_RETRY_MS = 5000;
 
 /** The body as literal text, with tagged names emphasized. */
 function MessageBody({ body, mentionedNames }: { body: string; mentionedNames: { name: string; isViewer: boolean }[] }) {
@@ -71,6 +72,8 @@ function Conversation({ viewerId, companyId, room, contacts, canSend, fill, onLe
   const [cursor, setCursor] = useState<string | null>();
   const [body, setBody] = useState("");
   const retry = useRef<{ body: string; id: string } | null>(null);
+  // People picked from the @ suggestions for the current draft.
+  const picked = useRef<TeamChatContact[]>([]);
   const end = useRef<HTMLDivElement>(null);
   const scrollArea = useRef<HTMLDivElement>(null);
   const shouldFollow = useRef(true);
@@ -80,6 +83,7 @@ function Conversation({ viewerId, companyId, room, contacts, canSend, fill, onLe
     onSuccess: async () => {
       setBody("");
       retry.current = null;
+      picked.current = [];
       shouldFollow.current = true;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: key }),
@@ -127,27 +131,40 @@ function Conversation({ viewerId, companyId, room, contacts, canSend, fill, onLe
   const before = cursor === undefined ? latest.data?.nextBefore : cursor;
 
   // Reading the newest message clears this room's unread count and alerts.
+  // The newest message a read was sent for. A failed read puts it back to the
+  // last one the server took, so the next scroll, focus or message retries.
   const readThrough = useRef<string | null>(null);
+  const readAcknowledged = useRef<string | null>(null);
+  const [readRetry, setReadRetry] = useState(0);
+  const readRetryTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(readRetryTimer.current), []);
   const markRead = useAccountBoundMutation({
     mutationFn: (messageId: string) => teamChatApi.markRead(companyId, room.id, messageId),
-    onSuccess: () => Promise.all([
+    onError: (_error, messageId) => {
+      if (readThrough.current === messageId) readThrough.current = readAcknowledged.current;
+      readRetryTimer.current = window.setTimeout(() => setReadRetry((count) => count + 1), READ_RETRY_MS);
+    },
+    onSuccess: (_result, messageId) => {
+      readAcknowledged.current = messageId;
+      return Promise.all([
       queryClient.invalidateQueries({ queryKey: roomsKey(viewerId, companyId) }),
       queryClient.invalidateQueries({ queryKey: teamChatAttentionKey(viewerId, companyId) }),
-    ]),
+      ]);
+    },
   });
   const markReadMutate = markRead.mutate;
   const unread = room.unreadCount > 0;
   useEffect(() => {
     function readIfVisible() {
       if (!latestId || readThrough.current === latestId || document.visibilityState === "hidden" || !shouldFollow.current) return;
-      if (!unread && readThrough.current !== null) return;
+      if (!unread && readAcknowledged.current !== null) return;
       readThrough.current = latestId;
       markReadMutate(latestId);
     }
     readIfVisible();
     document.addEventListener("visibilitychange", readIfVisible);
     return () => document.removeEventListener("visibilitychange", readIfVisible);
-  }, [latestId, unread, markReadMutate]);
+  }, [latestId, unread, markReadMutate, readRetry]);
 
   // A failed poll keeps cached history and the composer mounted. A 401, 403
   // or 404 means access to the conversation ended, so hide them.
@@ -161,7 +178,7 @@ function Conversation({ viewerId, companyId, room, contacts, canSend, fill, onLe
     const text = body.trim();
     if (!text || send.isPending || !loaded) return;
     if (retry.current?.body !== text) retry.current = { body: text, id: createUuid() };
-    send.mutate({ ...retry.current, mentions: resolveMentions(text, people, viewerId) });
+    send.mutate({ ...retry.current, mentions: resolveMentions(text, people, viewerId, picked.current) });
   }
 
   const title = room.kind === "channel" ? `#${room.name}` : room.name;
@@ -213,7 +230,8 @@ function Conversation({ viewerId, companyId, room, contacts, canSend, fill, onLe
     </div>}
     {canSend && loaded && <form className="flex flex-col gap-2" onSubmit={submit}>
       <label htmlFor="team-chat-message" className="sr-only">Message</label>
-      <TeamChatComposer id="team-chat-message" value={body} onChange={setBody} onSubmit={() => submit()} people={people}
+      <TeamChatComposer id="team-chat-message" value={body} onChange={setBody} onSubmit={() => submit()}
+        onPick={(person) => { picked.current = [...picked.current, person]; }} people={people}
         viewerId={viewerId} placeholder={`Message ${title}`} disabled={send.isPending} />
       <ErrorText error={send.error} />
       <div className="flex items-center justify-end gap-2 sm:justify-between">

@@ -367,6 +367,11 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     await request(app).post(url(`/rooms/${id}/read`)).set(as("chris")).send({ throughMessageId: randomUUID() }).expect(404);
     await request(app).post(url(`/rooms/${id}/read`)).set(as("guest")).send({ throughMessageId: sent.body.id }).expect(403);
     await request(app).post(url(`/rooms/${id}/read`)).set(as("chris")).send({ throughMessageId: sent.body.id }).expect(200);
+    // A repeat read changes nothing, so only the first is logged.
+    await request(app).post(url(`/rooms/${id}/read`)).set(as("chris")).send({ throughMessageId: sent.body.id }).expect(200);
+    const reads = await db.select().from(activityLog).where(and(eq(activityLog.companyId, companyId),
+      eq(activityLog.action, "team_chat.read_marked"), eq(activityLog.entityId, id)));
+    expect(reads.map((row) => row.actorId).sort()).toEqual([people.chris, people.viewer].sort());
     expect(await roomFor("chris")).toMatchObject({ unreadCount: 0, mentionCount: 0 });
     expect(await roomFor("viewer")).toMatchObject({ unreadCount: 0, mentionCount: 0 });
     expect((await attention("chris")).items.find((item: { roomId: string }) => item.roomId === id)).toBeUndefined();
