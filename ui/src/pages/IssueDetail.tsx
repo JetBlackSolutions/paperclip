@@ -36,7 +36,7 @@ import { mergeComposerRunSettings, type ComposerRunSettings } from "@/components
 import { AgentIdentity } from "@/components/AgentIdentity";
 import { clearLegacyChatMessageRequests } from "@/lib/chat-message-request";
 import { isOnboardingWelcomeChoice, OnboardingWelcomeContext, type WelcomeAnimation } from "@/lib/onboarding-chat";
-import { agentChatDraft } from "@/lib/agent-chat-draft";
+import { agentChatDraft, isAgentChatDraftId } from "@/lib/agent-chat-draft";
 import { AgentChatDraftTasksPanel } from "@/components/chat/AgentWorkPanels";
 import { useOnboardingReplyDisplay } from "@/hooks/useOnboardingReplyDisplay";
 import { captureAgentChatMessageSent } from "@/lib/analytics/onboarding-analytics";
@@ -8485,7 +8485,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                 && isRetainedWorkspaceExportCause(issue.executionBlocker.cause) && retainedRecoveryOwnsRetry)} onRetry={taskRetry.retry}
               optimistic={taskRetry.optimistic} takingLonger={taskRetry.takingLonger} error={taskRetry.error} />
           )}
-          {resolvedDetailTab === "chat" && (
+          {resolvedDetailTab === "chat" && !isAgentChatDraftId(issue.id) && (
             <UnconfirmedToolOutcomeNotice className={shellSectionClass} issueId={issue.id} companyId={issue.companyId}
               refreshToken={issue.updatedAt ? String(issue.updatedAt) : null} />
           )}
