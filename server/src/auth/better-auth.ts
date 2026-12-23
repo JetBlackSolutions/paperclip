@@ -12,6 +12,7 @@ import {
 } from "@paperclipai/db";
 import type { Config } from "../config.js";
 import { resolvePaperclipInstanceId } from "../home-paths.js";
+import { PASSWORD_RESET_TOKEN_TTL_SECONDS, resolvePasswordResetDelivery } from "./password-reset-delivery.js";
 import {
   workspaceLoginHandoffPlugin,
   type WorkspaceHandoffExpectedIdentity,
@@ -64,6 +65,8 @@ export function deriveAuthCookiePrefix(instanceId = resolvePaperclipInstanceId()
 
 export function buildBetterAuthAdvancedOptions(input: { disableSecureCookies: boolean }) {
   return {
+    // Better Auth turns this check off by itself when it detects a test run.
+    disableOriginCheck: false,
     cookiePrefix: deriveAuthCookiePrefix(),
     ...(input.disableSecureCookies ? { useSecureCookies: false } : {}),
   };
@@ -262,6 +265,8 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
     publicUrl,
   });
 
+  const deliverPasswordReset = resolvePasswordResetDelivery(config);
+
   const authConfig = {
     baseURL: baseUrl,
     secret,
@@ -293,6 +298,16 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
       enabled: true,
       requireEmailVerification: false,
       disableSignUp: config.authDisableSignUp,
+      ...(deliverPasswordReset
+        ? {
+            resetPasswordTokenExpiresIn: PASSWORD_RESET_TOKEN_TTL_SECONDS,
+            revokeSessionsOnPasswordReset: true,
+            // Not awaited: the wait would tell a caller which addresses have accounts.
+            sendResetPassword: async (input: Parameters<typeof deliverPasswordReset>[0]) => {
+              void deliverPasswordReset(input);
+            },
+          }
+        : {}),
     },
     rateLimit: buildBetterAuthRateLimitOptions({
       deploymentMode: config.deploymentMode,

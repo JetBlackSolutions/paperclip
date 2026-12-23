@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   activityLog,
@@ -25,6 +25,10 @@ import { activityService } from "../services/activity.ts";
 import { issueReadSqlCondition } from "../services/authorization.ts";
 import { issueService } from "../services/issues.ts";
 import { documentService } from "../services/documents.ts";
+
+// These tests are not about activity privacy: read as someone who reads all work,
+// which is what activityReadSqlCondition returns for that actor.
+const READS_ALL = sql<boolean>`true`;
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -124,7 +128,7 @@ describeEmbeddedPostgres("activity service", () => {
       { ...base, actorType: "system", actorId: "system" },
       { ...base, actorType: "agent", actorId: "external-agent" },
     ]);
-    const named = await activityService(db).withActorNames(await activityService(db).list({ companyId }));
+    const named = await activityService(db).withActorNames(await activityService(db).list({ companyId, activityReadCondition: READS_ALL }));
     expect(Object.fromEntries(named.map(row => [row.actorId, row.actorName]))).toEqual({
       "local-board": "Board", [userId]: "Sam Rivera", [agentId]: "Morgan", system: "Paperclip", "external-agent": "An agent",
     });
@@ -224,7 +228,7 @@ describeEmbeddedPostgres("activity service", () => {
       },
     ]);
 
-    const result = await activityService(db).list({ companyId, limit: 2 });
+    const result = await activityService(db).list({ companyId, limit: 2, activityReadCondition: READS_ALL });
 
     expect(result.map((event) => event.action)).toEqual(["test.newest", "test.middle"]);
   });
@@ -271,6 +275,7 @@ describeEmbeddedPostgres("activity service", () => {
 
     const rows = await activityService(db).list({
       companyId,
+      activityReadCondition: READS_ALL,
       readCondition: await issueReadSqlCondition(db, actor),
     });
     expect(rows.map((row) => row.action)).toContain("open.changed");

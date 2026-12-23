@@ -23,6 +23,8 @@ export interface AgentActionAuditFilters {
   cursor?: string;
   limit: number;
   caseReadCondition?: SQL<boolean>;
+  /** Privacy predicate for the person reading the feed. */
+  activityReadCondition: SQL<boolean>;
   dashboardUserId?: string | null;
 }
 
@@ -60,6 +62,7 @@ export function agentActionAuditService(db: Db) {
       const effectiveResponsibleUserId = sql<string | null>`coalesce(${activityLog.responsibleUserId}, ${heartbeatRuns.responsibleUserId})`;
       const conditions = [eq(activityLog.companyId, filters.companyId),
         dashboardActivityCondition(filters.dashboardUserId), dashboardAuditConversationCondition(filters.dashboardUserId),
+        filters.activityReadCondition,
         filters.caseReadCondition ?? sql<boolean>`${activityLog.entityType} <> 'case'`];
       // Preserve the historical agent-audit query unless the caller opts into
       // the unified all-actors feed explicitly.

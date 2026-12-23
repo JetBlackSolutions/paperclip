@@ -2183,9 +2183,12 @@ export function routineService(
         ownerUserId?: string;
         /** Filed under no proposed or active responsibility, directly or through its project. */
         unfiled?: boolean;
+        /** Privacy predicate for the person or agent asking. Internal callers omit it. */
+        readCondition?: SQL<boolean>;
       },
     ): Promise<RoutineListItem[]> => {
-      const conditions = [eq(routines.companyId, companyId)];
+      const conditions: SQL[] = [eq(routines.companyId, companyId)];
+      if (filters?.readCondition) conditions.push(filters.readCondition);
       if (filters?.projectId) conditions.push(eq(routines.projectId, filters.projectId));
       if (filters?.query) {
         const pattern = `%${filters.query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;

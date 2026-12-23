@@ -26,6 +26,8 @@ All environment variables that Paperclip uses for server configuration.
 | `PAPERCLIP_RUNNER_REMOTE_CODEX_PATH` | (unset) | Optional host-local path to a Codex executable built for the remote target OS and architecture. For remote Codex-backed runners, Paperclip stages and verifies this executable beside `paperclip-runnerd`. |
 | `PAPERCLIP_RUNNER_REMOTE_CODEX_NPM_SPEC` | (unset) | Optional pinned npm package spec (for example, `@openai/codex@0.170.0`) installed inside each fresh remote lease when its Codex harness is not baked into the sandbox image. Mutually exclusive with `PAPERCLIP_RUNNER_REMOTE_CODEX_PATH`; Paperclip verifies the installed executable before starting `runnerd`. |
 | `PAPERCLIP_RUNNER_REMOTE_PROVIDER_PACK_PATH` | `/opt/paperclip-runner/provider-pack` in Docker; otherwise unset | Host-local path to the immutable provider pack built by `pnpm --filter @paperclipai/paperclip-runner build:provider-pack`. Stamped standard Docker images include the pack; downstream compositions and the `cloud` target inherit it. Unstamped local Docker builds skip pack generation. The pack includes its target-built Node 24.11+ runtime, locked production dependencies, OpenCode proxy/executable, and ACPX sidecar. Remote OpenCode and ACPX fail closed without it. A preinstalled pack is accepted only when its complete digested manifest matches this build-owned pack; otherwise Paperclip stages this pack into the sandbox. |
+| `PAPERCLIP_AUTH_PASSWORD_RESET_WEBHOOK_URL` | (unset) | Endpoint that emails password reset links. Unset leaves self-service password reset disabled. See [Password reset](#password-reset). |
+| `PAPERCLIP_AUTH_PASSWORD_RESET_WEBHOOK_SECRET` | (unset) | Signs each request to that endpoint. At least 32 characters; required with the URL. |
 | `PAPERCLIP_HIDDEN_SETTINGS` | (unset) | Comma-separated settings surfaces to hide from the UI and floor at the API, for operators hosting Paperclip for others (managed cloud, internal shared server). See [Hiding settings surfaces](#hiding-settings-surfaces). |
 | `PAPERCLIP_SETTING_DEFAULTS` | (unset) | JSON object replacing the schema default of selected instance settings, for hosting operators. See [Operator setting defaults](#operator-setting-defaults). |
 | `PAPERCLIP_DEBUG_WORK_SIGNALS` | (unset) | Diagnostic only. Comma-separated allowlist of work-signal topics, each optionally followed by `:N` (for example `stranded-assignments:10,run-dispatch`). For each listed topic the server writes JSON lines to stderr: every work signal (topic and hint), with the caller stack on one signal in N (default 20); remote and reconnect notifications; direct settled publishes; and the recovery queues' loads, checks and direct wakes (direct wakes always carry the caller stack). Logged values are internal ids only (company, issue, run), never secrets or user identifiers. Stack frames keep their raw file and line positions, so bundled builds map them offline with that build's source map. Each topic and event pair is capped at 10 lines per second; a `suppressed` line names the dropped event and its count. The value is read once at startup, so enabling or changing it requires a restart. Unset or empty disables it completely. |
@@ -39,6 +41,27 @@ runs retain their recovery path. The deprecated `enableRunnerPreviewIngress`
 key remains accepted in stored and managed configuration for version-skew
 compatibility, but it has no runtime effect. The setting has no effect on
 legacy adapters or callback bridges.
+
+### Password reset
+
+Paperclip does not send email. To offer password reset, run or choose an endpoint
+that does, then set `PAPERCLIP_AUTH_PASSWORD_RESET_WEBHOOK_URL` and
+`PAPERCLIP_AUTH_PASSWORD_RESET_WEBHOOK_SECRET`. The URL must be `https`, or `http`
+on the same machine, and the instance needs an explicit public base URL. The
+server refuses to start with a partial or unsafe configuration.
+
+For each request that matches an account, Paperclip posts
+`{type: "auth.password_reset_requested", email, name, url, expiresInSeconds}`.
+Verify `x-paperclip-signature`, which is `sha256=` plus the hex HMAC-SHA256 of
+`<x-paperclip-timestamp>.<raw body>`, reject old timestamps, and email `url` to
+`email`. Anyone holding the link can take the account, so do not log it. Links
+work once and expire after 30 minutes. A reset ends every session of that person.
+
+A client starts a reset with `POST /api/auth/request-password-reset`
+`{email, redirectTo}`; `redirectTo` must be on a trusted origin and receives
+`?token=`. It finishes with `POST /api/auth/reset-password` `{token, newPassword}`.
+The first answer is the same whether or not the account exists. Delivery failures
+are logged without the address or link, and are not retried.
 
 ### Webhook-only chat ingress
 

@@ -1,6 +1,7 @@
 import { connectionManagementService } from "../services/connection-management.js";
 import { chatCredentialRotationId, connectionIntentService, savedChatSetupPath } from "../services/connection-intents.js";
-import { companies } from "@paperclipai/db";
+import { companies, issues } from "@paperclipai/db";
+import { readableIssueIds } from "../services/authorization.js";
 import { eq } from "drizzle-orm";
 import { requiredConnectionUserAction, filterConnectionManagementRows, connectionManagementGuard, connectionRequestContext, connectionRequestUserId } from "./connection-management-authz.js";
 import { slackTestMessageSchema, slackRegistrationSchema, slackSetupActionSchema, slackManagedProvisionSchema } from "@paperclipai/shared";
@@ -727,6 +728,9 @@ export function chatChannelRoutes(db: Db, options: ChatChannelRouteOptions) {
     }
     const binding = await service.getIssueBinding(issueId);
     if (binding) {
+      const [task] = await db.select({ companyId: issues.companyId }).from(issues).where(eq(issues.id, issueId));
+      // Company access is not enough: private tasks answer like missing ones.
+      if (!task || !(await readableIssueIds(db, req.actor, task.companyId, [issueId])).size) throw notFound("Issue not found");
       const endpoint = await getAccessibleResource(
         req,
         res,

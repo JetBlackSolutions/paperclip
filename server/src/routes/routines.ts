@@ -24,7 +24,8 @@ import { dashboardOwner } from "./responsibility-owner.js";
 import { responsibilitiesDisabledError } from "../services/responsibilities-disabled.js";
 import { agentPersonInCompany } from "./agent-person-authz.js";
 import { assertCompanyAccess, getAccessibleResource, getActorInfo, hasCompanyAccess } from "./authz.js";
-import { badRequest, forbidden, unauthorized, unprocessable, unsupportedMediaType } from "../errors.js";
+import { canActorReadRoutine, readableIssueIds, readableProjectIds, routineReadSqlCondition } from "../services/authorization.js";
+import { badRequest, forbidden, notFound, unauthorized, unprocessable, unsupportedMediaType } from "../errors.js";
 import { getTelemetryClient } from "../telemetry.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 
@@ -38,6 +39,11 @@ const listRoutinesQuerySchema = z.object({
   responsibilityId: z.string().guid().optional(),
   unfiled: z.enum(["true", "false"]).optional(),
 });
+
+/** Drop the task a run opened when this actor cannot read it. */
+function withReadableIssue<T extends { linkedIssue?: { id: string } | null }>(run: T, readable: Set<string>): T {
+  return run.linkedIssue && !readable.has(run.linkedIssue.id) ? { ...run, linkedIssue: null } : run;
+}
 
 export function routineRoutes(
   db: Db,
@@ -163,9 +169,21 @@ export function routineRoutes(
     }
   }
 
+  /** The same 404 for a missing project or task and for one this actor cannot open. */
+  async function assertCanFileUnder(req: Request, companyId: string, target: { projectId?: string | null; parentIssueId?: string | null }) {
+    if (target.projectId && !(await readableProjectIds(db, req.actor, companyId, [target.projectId])).size) {
+      throw notFound("Project not found");
+    }
+    if (target.parentIssueId && !(await readableIssueIds(db, req.actor, companyId, [target.parentIssueId])).size) {
+      throw notFound("Parent issue not found");
+    }
+  }
+
   async function assertCanManageExistingRoutine(req: Request, routineId: string) {
     const routine = await svc.get(routineId);
     if (!routine || !hasCompanyAccess(req, routine.companyId)) return null;
+    // Company access is not enough: a routine in private work is as private as that work.
+    if (!(await canActorReadRoutine(db, req.actor, routine.id))) return null;
     assertCompanyAccess(req, routine.companyId);
     if (req.actor.type === "board") return routine;
     if (req.actor.type !== "agent" || !req.actor.agentId) throw unauthorized();
@@ -215,14 +233,22 @@ export function routineRoutes(
       throw responsibilitiesDisabledError();
     }
     const ownerUserId = filters.responsibilityId || unfiled === "true" ? await dashboardOwner(db, req, companyId) : undefined;
-    const result = await svc.list(companyId, { ...filters, ownerUserId, ...(q ? { query: q } : {}), ...(unfiled === "true" ? { unfiled: true } : {}) });
-    res.json(result);
+    const result = await svc.list(companyId, { ...filters, ownerUserId, ...(q ? { query: q } : {}), ...(unfiled === "true" ? { unfiled: true } : {}),
+      readCondition: await routineReadSqlCondition(db, req.actor) });
+    const readable = await readableIssueIds(db, req.actor, companyId, result.flatMap((row) =>
+      [row.activeIssue?.id, row.lastRun?.linkedIssue?.id].filter((id): id is string => !!id)));
+    res.json(result.map((row) => ({
+      ...row,
+      activeIssue: row.activeIssue && readable.has(row.activeIssue.id) ? row.activeIssue : null,
+      lastRun: row.lastRun ? withReadableIssue(row.lastRun, readable) : null,
+    })));
   });
 
   router.post("/companies/:companyId/routines", validate(createRoutineSchema), async (req, res) => {
     const companyId = req.params.companyId as string;
     await assertBoardCanAssignTasks(req, companyId);
     assertCanManageCompanyRoutine(req, companyId, req.body.assigneeAgentId);
+    await assertCanFileUnder(req, companyId, req.body);
     const created = await svc.create(companyId, req.body, {
       agentId: req.actor.type === "agent" ? req.actor.agentId : null,
       userId: req.actor.type === "board" ? req.actor.userId ?? "board" : null,
@@ -262,7 +288,24 @@ export function routineRoutes(
   router.get("/routines/:id", async (req, res) => {
     const detail = await getAccessibleResource(req, res, svc.getDetail(req.params.id as string), "Routine not found");
     if (!detail) return;
-    res.json({ ...detail, canChangeResponsibleUser: await canChangeResponsibleUser(req, detail.companyId) });
+    if (!(await canActorReadRoutine(db, req.actor, detail.id))) {
+      res.status(404).json({ error: "Routine not found" });
+      return;
+    }
+    // Its own people keep the routine, but not the private project or tasks around it.
+    const [projectIds, issueIds] = await Promise.all([
+      readableProjectIds(db, req.actor, detail.companyId, detail.project ? [detail.project.id] : []),
+      readableIssueIds(db, req.actor, detail.companyId, [detail.parentIssue?.id, detail.activeIssue?.id,
+        ...detail.recentRuns.map((run) => run.linkedIssue?.id)].filter((id): id is string => !!id)),
+    ]);
+    res.json({
+      ...detail,
+      project: detail.project && projectIds.has(detail.project.id) ? detail.project : null,
+      parentIssue: detail.parentIssue && issueIds.has(detail.parentIssue.id) ? detail.parentIssue : null,
+      activeIssue: detail.activeIssue && issueIds.has(detail.activeIssue.id) ? detail.activeIssue : null,
+      recentRuns: detail.recentRuns.map((run) => withReadableIssue(run, issueIds)),
+      canChangeResponsibleUser: await canChangeResponsibleUser(req, detail.companyId),
+    });
   });
 
   router.get("/routines/:id/revisions", async (req, res) => {
@@ -492,6 +535,10 @@ export function routineRoutes(
       res.status(404).json({ error: "Routine not found" });
       return;
     }
+    await assertCanFileUnder(req, routine.companyId, {
+      projectId: req.body.projectId !== routine.projectId ? req.body.projectId : null,
+      parentIssueId: req.body.parentIssueId !== routine.parentIssueId ? req.body.parentIssueId : null,
+    });
     const assigneeWillChange =
       req.body.assigneeAgentId !== undefined &&
       req.body.assigneeAgentId !== routine.assigneeAgentId;
@@ -572,6 +619,15 @@ export function routineRoutes(
     // person it acts for must be allowed to assign. (The service refuses any agent restore that would
     // hand the routine to another agent.)
     await assertAgentCanAssign(req, routine, routine.assigneeAgentId === req.actor.agentId);
+    // Going back to a revision can move the routine, so its old home must be open to this actor too.
+    const revision = (await svc.listRevisions(routine.id)).find((row) => row.id === req.params.revisionId);
+    const restored = revision?.snapshot.routine;
+    if (restored) {
+      await assertCanFileUnder(req, routine.companyId, {
+        projectId: restored.projectId !== routine.projectId ? restored.projectId : null,
+        parentIssueId: restored.parentIssueId !== routine.parentIssueId ? restored.parentIssueId : null,
+      });
+    }
     const result = await svc.restoreRevision(routine.id, req.params.revisionId as string, {
       agentId: req.actor.type === "agent" ? req.actor.agentId : null,
       userId: req.actor.type === "board" ? req.actor.userId ?? "board" : null,
@@ -603,9 +659,15 @@ export function routineRoutes(
   router.get("/routines/:id/runs", async (req, res) => {
     const routine = await getAccessibleResource(req, res, svc.get(req.params.id as string), "Routine not found");
     if (!routine) return;
+    if (!(await canActorReadRoutine(db, req.actor, routine.id))) {
+      res.status(404).json({ error: "Routine not found" });
+      return;
+    }
     const limit = Number(req.query.limit ?? 50);
     const result = await svc.listRuns(routine.id, Number.isFinite(limit) ? limit : 50);
-    res.json(result);
+    const readable = await readableIssueIds(db, req.actor, routine.companyId,
+      result.flatMap((run) => run.linkedIssue ? [run.linkedIssue.id] : []));
+    res.json(result.map((run) => withReadableIssue(run, readable)));
   });
 
   router.post("/routines/:id/triggers", validate(createRoutineTriggerSchema), async (req, res) => {

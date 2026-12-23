@@ -31,12 +31,14 @@ const mockSecretService = vi.hoisted(() => ({
 const mockLogActivity = vi.hoisted(() => vi.fn());
 const mockAccessService = vi.hoisted(() => ({
   decide: vi.fn(),
+  canDecideApprovals: vi.fn(async () => true),
 }));
 
 function registerModuleMocks() {
   vi.doMock("../services/authorization.js", async (importActual) => ({
     ...await importActual<typeof import("../services/authorization.js")>(),
     canActorReadApproval: async () => true,
+    readableIssueIds: async (_db: unknown, _actor: unknown, _companyId: string, ids: string[]) => new Set(ids),
   }));
   vi.doMock("../services/index.js", () => ({
     accessService: () => mockAccessService,
@@ -217,6 +219,36 @@ describe("approval routes idempotent retries", () => {
     expect(res.status).toBe(404);
     expect(res.body.error).toBe("Approval not found");
     expect(mockApprovalService.approve).not.toHaveBeenCalled();
+  });
+
+  it.each(["approve", "reject", "request-revision"])(
+    "refuses to %s for someone who may not decide approvals",
+    async (verb) => {
+      mockApprovalService.getById.mockResolvedValue({
+        id: "approval-1", companyId: "company-1", type: "hire_agent", status: "pending", payload: {},
+      });
+      mockAccessService.canDecideApprovals.mockResolvedValueOnce(false);
+
+      const res = await request(await createApp())
+        .post(`/api/approvals/approval-1/${verb}`)
+        .send({ decisionNote: "Needs another look" });
+
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe("approval_decision_not_allowed");
+      expect(mockAccessService.canDecideApprovals).toHaveBeenCalledWith("company-1", "user-1");
+      expect(mockApprovalService.approve).not.toHaveBeenCalled();
+      expect(mockApprovalService.reject).not.toHaveBeenCalled();
+      expect(mockApprovalService.requestRevision).not.toHaveBeenCalled();
+    },
+  );
+
+  it("tells a client whether its user may decide approvals", async () => {
+    mockAccessService.canDecideApprovals.mockResolvedValueOnce(false);
+    const no = await request(await createApp()).get("/api/companies/company-1/approvals/can-decide");
+    expect(no.status).toBe(200);
+    expect(no.body).toEqual({ canDecide: false });
+    const yes = await request(await createApp()).get("/api/companies/company-1/approvals/can-decide");
+    expect(yes.body).toEqual({ canDecide: true });
   });
 
   it("rejects approval revision requests for companies outside the caller scope", async () => {

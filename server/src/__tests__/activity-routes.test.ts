@@ -32,6 +32,10 @@ const mockAgentActionAuditService = vi.hoisted(() => ({
 }));
 
 const caseReadCondition = vi.hoisted(() => ({ policy: "authorized-cases" }));
+const activityReadCondition = vi.hoisted(() => ({ policy: "readable-activity" }));
+vi.mock("../services/activity-privacy.js", () => ({
+  activityReadSqlCondition: vi.fn(async () => activityReadCondition),
+}));
 vi.mock("../services/case-activity-access.js", () => ({
   caseActivityReadSqlCondition: vi.fn(async () => caseReadCondition),
 }));
@@ -215,6 +219,7 @@ describe("activity routes", () => {
       dashboardUserId: "user-1",
       actorScope: "all",
       limit: 50,
+      activityReadCondition,
       caseReadCondition,
     });
     expect(res.body.items[0]).toMatchObject({
@@ -266,6 +271,7 @@ describe("activity routes", () => {
       actorScope: "all",
       actorType: "system",
       limit: 50,
+      activityReadCondition,
       caseReadCondition,
     });
     expect(res.body.items[0]).toMatchObject({
@@ -292,6 +298,7 @@ describe("activity routes", () => {
       entityId: undefined,
       limit: 100,
       readCondition: expect.anything(),
+      activityReadCondition,
       caseReadCondition,
     });
   });
@@ -338,6 +345,7 @@ describe("activity routes", () => {
       entityId: undefined,
       limit: 500,
       readCondition: expect.anything(),
+      activityReadCondition,
       caseReadCondition,
     });
   });

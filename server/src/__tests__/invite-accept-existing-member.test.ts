@@ -8,6 +8,7 @@ const accessServiceMock = vi.hoisted(() => ({
   isInstanceAdmin: vi.fn(),
   canUser: vi.fn(),
   hasPermission: vi.fn(),
+  getMembership: vi.fn(async () => null),
   ensureMembership: vi.fn(),
   setPrincipalGrants: vi.fn(),
 }));
@@ -221,7 +222,7 @@ function createDirectHumanInviteDbStub(defaultsPayload: Record<string, unknown> 
     [{ email: "invitee@example.com" }],
     [],
   ];
-  const updateResponses = [[], [approvedJoinRequest]];
+  const updateResponses = [[{ id: invite.id }], [approvedJoinRequest]];
   const insertResponses = [[createdJoinRequest]];
 
   const db = {

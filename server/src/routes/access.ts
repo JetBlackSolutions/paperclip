@@ -3894,6 +3894,12 @@ export function accessRoutes(
             requestEmailSnapshot: actorEmail,
           })
         );
+      if (canReplayHumanInviteAccept && actorRequestingUserId) {
+        // A replay finishes a join that was interrupted. It must not undo a
+        // removal or suspension that came after the invite was used.
+        const membership = await access.getMembership(companyId, "user", actorRequestingUserId);
+        if (membership && membership.status !== "active") throw notFound("Invite not found");
+      }
       const adapterType = req.body.adapterType ?? null;
       if (requestType === "agent") {
         assertLegacyAgentInviteAdapterType(
@@ -4014,32 +4020,32 @@ export function accessRoutes(
               }
             )
           : null;
+      // Another accept, or a revocation, can land after the invite was read
+      // above. Only the request that marks the invite used may go on.
+      const consumeInvite = async (tx: Pick<Db, "update">) => {
+        const consumed = await tx
+          .update(invites)
+          .set({ acceptedAt: new Date(), updatedAt: new Date() })
+          .where(
+            and(
+              eq(invites.id, invite.id),
+              isNull(invites.acceptedAt),
+              isNull(invites.revokedAt)
+            )
+          )
+          .returning({ id: invites.id });
+        if (consumed.length === 0) {
+          throw conflict("Invite is no longer available");
+        }
+      };
       let created = !inviteAlreadyAccepted
         ? existingHumanJoinRequest
           ? await db.transaction(async (tx) => {
-              await tx
-                .update(invites)
-                .set({ acceptedAt: new Date(), updatedAt: new Date() })
-                .where(
-                  and(
-                    eq(invites.id, invite.id),
-                    isNull(invites.acceptedAt),
-                    isNull(invites.revokedAt)
-                  )
-                );
+              await consumeInvite(tx);
               return existingHumanJoinRequest;
             })
           : await db.transaction(async (tx) => {
-              await tx
-                .update(invites)
-                .set({ acceptedAt: new Date(), updatedAt: new Date() })
-                .where(
-                  and(
-                    eq(invites.id, invite.id),
-                    isNull(invites.acceptedAt),
-                    isNull(invites.revokedAt)
-                  )
-                );
+              await consumeInvite(tx);
 
               await notifyRetentionWork(tx, "join_request");
               const row = await tx

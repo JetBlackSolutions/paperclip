@@ -35,6 +35,8 @@ export function grantsForHumanRole(
         { permissionKey: "users:manage_permissions", scope: null },
         { permissionKey: "tasks:assign", scope: null },
         { permissionKey: "joins:approve", scope: null },
+        // No "approvals:decide": an owner decides because of the role (access.canDecideApprovals), and a grant
+        // stored here would stay behind if the owner were later made an admin or operator.
         { permissionKey: "tools:manage_connections", scope: null },
         { permissionKey: "tools:manage_runtime", scope: null },
         { permissionKey: "tools:use", scope: null },

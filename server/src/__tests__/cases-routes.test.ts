@@ -40,6 +40,7 @@ import { buildCasePatchUpdateValues, caseRoutes } from "../routes/cases.js";
 import { caseHandoffRoutes } from "../routes/case-handoffs.js";
 import { canActorReadAssetContent } from "../services/asset-content-access.js";
 import { caseActivityReadSqlCondition } from "../services/case-activity-access.js";
+import { activityReadSqlCondition } from "../services/activity-privacy.js";
 import { activityService } from "../services/activity.js";
 import { agentActionAuditService } from "../services/agent-action-audit.js";
 import { assertCaseTrustedForExecution, canActorReadCase, canActorReceiveCase, retainCaseAccessSource } from "../services/case-access.js";
@@ -1354,9 +1355,10 @@ describeEmbeddedPostgres("cases routes", () => {
       { companyId: company.id, actorType: "agent", actorId: owner.id, agentId: owner.id, action: "case.updated", entityType: "case", entityId: openCase!.id, details: { title: "Open" } },
     ]);
     const caseReadCondition = await caseActivityReadSqlCondition(db, actor);
-    const activity = await activityService(db).list({ companyId: company.id, caseReadCondition, limit: 1 });
+    const activityReadCondition = await activityReadSqlCondition(db, actor);
+    const activity = await activityService(db).list({ companyId: company.id, caseReadCondition, activityReadCondition, limit: 1 });
     expect(activity.map(row => row.entityId)).toEqual([openCase!.id]);
-    const audit = await agentActionAuditService(db).list({ companyId: company.id, caseReadCondition, limit: 1 });
+    const audit = await agentActionAuditService(db).list({ companyId: company.id, caseReadCondition, activityReadCondition, limit: 1 });
     expect(audit.items.map(row => row.entityId)).toEqual([openCase!.id]);
     expect(audit.nextCursor).toBeNull();
   });

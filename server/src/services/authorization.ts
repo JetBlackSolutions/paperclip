@@ -27,6 +27,7 @@ import {
   principalPermissionGrants,
   projectAccessMembers,
   projects,
+  routines,
   userInboxAgentPolicies,
 } from "@paperclipai/db";
 import type {
@@ -776,6 +777,14 @@ export async function issueReadSqlCondition(db: Db | DbTransaction, actor: Autho
   if (actor.type === "board" && !actor.ignoreInstanceAdmin && actor.source !== "cloud_tenant"
     && await readOncePerRequest(`admin:${actor.userId ?? ""}`, () => readInstanceAdmin(db, actor.userId ?? ""))) return personal;
   return sql<boolean>`(${personal} and ${issuePrivacyCondition(actor)})`;
+}
+
+/** True when no privacy rule narrows this actor: enforcement is off, or it is an instance administrator. */
+export async function actorReadsAllWork(db: Db | DbTransaction, actor: AuthorizationActor): Promise<boolean> {
+  if (actor.authorizingUserId) return false;
+  if (issuePrivacyMode() !== "enforce" || actor.source === "local_implicit" || actor.isInstanceAdmin) return true;
+  return actor.type === "board" && !actor.ignoreInstanceAdmin && actor.source !== "cloud_tenant"
+    && readOncePerRequest(`admin:${actor.userId ?? ""}`, () => readInstanceAdmin(db, actor.userId ?? ""));
 }
 
 /** SQL equivalent used for project list/search pushdown. */
@@ -3041,8 +3050,9 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
       });
       if (privacyDecision) return privacyDecision;
     }
+    // Nobody may change, comment on or assign a task that they could not open.
     if (
-      input.action !== "issue:read"
+      !["issue:read", "issue:mutate", "issue:comment", "tasks:assign"].includes(input.action)
       || input.resource.type !== "issue"
       || !input.resource.issueId
       || !intersectedDecision.allowed
@@ -3161,6 +3171,57 @@ export async function approvalReadSqlCondition(db: Db | DbTransaction, actor: Au
           and ia.company_id = ${approvals.companyId} and ia.issue_id = ${issues.id}))
       and not (${readable})
   )`;
+}
+
+/** A routine carries task text, so it is as private as the work it belongs to. Its own
+ * runner, creator and responsible person keep it, as they keep their tasks. */
+export async function routineReadSqlCondition(db: Db | DbTransaction, actor: AuthorizationActor): Promise<SQL<boolean>> {
+  const projectCondition = await projectReadSqlCondition(db, actor);
+  const issueCondition = await issueReadSqlCondition(db, actor);
+  const own = (principal: AuthorizationActor) => principal.type === "agent" && principal.agentId
+    ? sql<boolean>`${routines.assigneeAgentId} = ${principal.agentId}`
+    : principal.type === "board" && principal.userId
+      ? sql<boolean>`(${routines.responsibleUserId} = ${principal.userId} or ${routines.createdByUserId} = ${principal.userId})`
+      : sql<boolean>`false`;
+  const userIds = actor.type === "agent"
+    ? [...new Set([actor.onBehalfOfUserId, actor.authorizingUserId].filter((id): id is string => !!id))] : [];
+  // An agent's own routine must still be within reach of every person it acts for.
+  const owned = userIds.reduce(
+    (condition, userId) => sql<boolean>`(${condition} and ${own({ type: "board", userId })})`, own(actor));
+  return sql<boolean>`(${owned} or (
+    (${routines.projectId} is null or exists (
+      select 1 from ${projects} where ${projects.id} = ${routines.projectId}
+        and ${projects.companyId} = ${routines.companyId} and ${projectCondition}))
+    and (${routines.parentIssueId} is null or exists (
+      select 1 from ${issues} where ${issues.id} = ${routines.parentIssueId}
+        and ${issues.companyId} = ${routines.companyId} and ${issueCondition}))
+  ))`;
+}
+
+export async function canActorReadRoutine(db: Db | DbTransaction, actor: AuthorizationActor, routineId: string) {
+  if (await actorReadsAllWork(db, actor)) return true;
+  return db.select({ id: routines.id }).from(routines)
+    .where(and(eq(routines.id, routineId), await routineReadSqlCondition(db, actor)))
+    .limit(1).then(rows => rows.length > 0);
+}
+
+/** Ids of the given tasks that this actor may read. Privacy only: callers still check that a task exists. */
+export async function readableIssueIds(db: Db | DbTransaction, actor: AuthorizationActor, companyId: string, issueIds: string[]) {
+  if (issueIds.length === 0) return new Set<string>();
+  // Someone who reads all work still reads only this company's: the company filter always applies.
+  const privacy = await actorReadsAllWork(db, actor) ? undefined : await issueReadSqlCondition(db, actor);
+  const rows = await db.select({ id: issues.id }).from(issues)
+    .where(and(eq(issues.companyId, companyId), inArray(issues.id, issueIds), privacy));
+  return new Set(rows.map((row) => row.id));
+}
+
+/** Ids of the given projects that this actor may read. Privacy only, as above. */
+export async function readableProjectIds(db: Db | DbTransaction, actor: AuthorizationActor, companyId: string, projectIds: string[]) {
+  if (projectIds.length === 0) return new Set<string>();
+  const privacy = await actorReadsAllWork(db, actor) ? undefined : await projectReadSqlCondition(db, actor);
+  const rows = await db.select({ id: projects.id }).from(projects)
+    .where(and(eq(projects.companyId, companyId), inArray(projects.id, projectIds), privacy));
+  return new Set(rows.map((row) => row.id));
 }
 
 export async function canActorReadApproval(db: Db | DbTransaction, actor: AuthorizationActor, approvalId: string) {

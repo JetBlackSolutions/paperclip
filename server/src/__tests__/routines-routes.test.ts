@@ -134,6 +134,14 @@ const mockTrackRoutineCreated = vi.hoisted(() => vi.fn());
 const mockGetTelemetryClient = vi.hoisted(() => vi.fn());
 
 function registerModuleMocks() {
+  // Who may read a routine in private work is covered by private-work-routes; here every routine is readable.
+  vi.doMock("../services/authorization.js", async (importActual) => ({
+    ...await importActual<typeof import("../services/authorization.js")>(),
+    canActorReadRoutine: async () => true,
+    readableIssueIds: async (_db: unknown, _actor: unknown, _companyId: string, ids: string[]) => new Set(ids),
+    readableProjectIds: async (_db: unknown, _actor: unknown, _companyId: string, ids: string[]) => new Set(ids),
+    routineReadSqlCondition: async () => ({ policy: "readable-routines" }),
+  }));
   vi.doMock("../routes/authz.js", async () => vi.importActual("../routes/authz.js"));
   // Whether the person directed the run reads the database these tests mock away; routines-e2e covers it.
   // Here every run with a person was directed by them.
@@ -349,7 +357,7 @@ describe("routine routes", () => {
       .query({ projectId });
 
     expect(res.status).toBe(200);
-    expect(mockRoutineService.list).toHaveBeenCalledWith(companyId, { projectId });
+    expect(mockRoutineService.list).toHaveBeenCalledWith(companyId, { projectId, readCondition: { policy: "readable-routines" } });
 
     // Words, status, agent and person filter in the query, so an agent need not page the whole list.
     const filtered = await request(app)
@@ -358,6 +366,7 @@ describe("routine routes", () => {
     expect(filtered.status).toBe(200);
     expect(mockRoutineService.list).toHaveBeenLastCalledWith(companyId, {
       query: "skill audit", status: "active", assigneeAgentId: agentId, responsibleUserId: "person-1",
+      readCondition: { policy: "readable-routines" },
     });
     expect((await request(app).get(`/api/companies/${companyId}/routines`).query({ status: "sometimes" })).status).toBe(400);
   });
@@ -556,7 +565,7 @@ describe("routine routes", () => {
 
   it("hides responsibility editing from people without tasks:assign and rejects their writes", async () => {
     const app = await createApp({ type: "board", userId: "viewer", source: "session", isInstanceAdmin: false, companyIds: [companyId] });
-    mockRoutineService.getDetail.mockResolvedValue(routine);
+    mockRoutineService.getDetail.mockResolvedValue({ ...routine, recentRuns: [] });
     expect((await request(app).get(`/api/routines/${routineId}`)).body.canChangeResponsibleUser).toBe(false);
     const res = await request(app).patch(`/api/routines/${routineId}`).send({ responsibleUserId: "viewer" });
     expect(res.status).toBe(403);
@@ -570,7 +579,7 @@ describe("routine routes", () => {
   ])("hides responsibility editing from a $name even with tasks:assign", async ({ memberships }) => {
     const app = await createApp({ type: "board", userId: "read-only-user", source: "session", isInstanceAdmin: false, companyIds: [companyId], memberships });
     mockAccessService.canUser.mockResolvedValue(true);
-    mockRoutineService.getDetail.mockResolvedValue(routine);
+    mockRoutineService.getDetail.mockResolvedValue({ ...routine, recentRuns: [] });
 
     const detail = await request(app).get(`/api/routines/${routineId}`);
     expect(detail.status).toBe(200);
@@ -583,7 +592,7 @@ describe("routine routes", () => {
   it.each(["granted", "instance-admin", "local"])("allows responsibility changes for a %s operator", async (kind) => {
     const app = await createApp({ type: "board", userId: "operator", source: kind === "local" ? "local_implicit" : "session", isInstanceAdmin: kind === "instance-admin", companyIds: [companyId], memberships: [{ companyId, membershipRole: kind === "granted" ? "operator" : "viewer", status: "active" }] });
     mockAccessService.canUser.mockResolvedValue(kind === "granted");
-    mockRoutineService.getDetail.mockResolvedValue(routine);
+    mockRoutineService.getDetail.mockResolvedValue({ ...routine, recentRuns: [] });
     mockRoutineService.update.mockResolvedValue({ ...routine, responsibleUserId: "operator", previousResponsibleUserId: "actual-predecessor" });
     expect((await request(app).get(`/api/routines/${routineId}`)).body.canChangeResponsibleUser).toBe(true);
     const res = await request(app).patch(`/api/routines/${routineId}`).send({ responsibleUserId: "operator", baseRevisionId: revisionId });
@@ -624,7 +633,7 @@ describe("routine routes", () => {
 
   it("prevents even the assigned agent from transferring routine responsibility", async () => {
     const app = await createApp({ type: "agent", agentId, companyId });
-    mockRoutineService.getDetail.mockResolvedValue(routine);
+    mockRoutineService.getDetail.mockResolvedValue({ ...routine, recentRuns: [] });
     expect((await request(app).get(`/api/routines/${routineId}`)).body.canChangeResponsibleUser).toBe(false);
     const res = await request(app).patch(`/api/routines/${routineId}`).send({ responsibleUserId: "operator" });
     expect(res.status).toBe(403);

@@ -48,6 +48,7 @@ describe("Better Auth cookie scoping", () => {
     const advanced = buildBetterAuthAdvancedOptions({ disableSecureCookies: false });
 
     expect(advanced).toEqual({
+      disableOriginCheck: false,
       cookiePrefix: "paperclip-sat-worktree",
     });
     expect(getCookies({ advanced } as BetterAuthOptions).sessionToken.name).toMatch(
@@ -59,6 +60,7 @@ describe("Better Auth cookie scoping", () => {
     process.env.PAPERCLIP_INSTANCE_ID = "pap-worktree";
 
     expect(buildBetterAuthAdvancedOptions({ disableSecureCookies: true })).toEqual({
+      disableOriginCheck: false,
       cookiePrefix: "paperclip-pap-worktree",
       useSecureCookies: false,
     });
