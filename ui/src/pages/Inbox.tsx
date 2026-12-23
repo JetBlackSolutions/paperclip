@@ -103,6 +103,7 @@ import { BlockedInboxView } from "../components/BlockedInboxView";
 import { SwipeToArchive } from "../components/SwipeToArchive";
 import { useStreamlinedUiEnabled } from "../hooks/useStreamlinedUiEnabled";
 import { Inbox as LegacyInbox } from "./LegacyInbox";
+import { TeamChatInboxSection } from "../components/TeamChatInboxSection";
 
 import { StatusIcon } from "../components/StatusIcon";
 import { cn } from "../lib/utils";
@@ -858,7 +859,12 @@ export interface InboxSurfaceProps {
 export function Inbox(props: InboxSurfaceProps = {}) {
   const { enabled: streamlinedUiEnabled } = useStreamlinedUiEnabled();
   const coordinator = useCoordinatorPresentation();
-  return streamlinedUiEnabled || coordinator ? <StreamlinedInbox {...props} /> : <LegacyInbox />;
+  return streamlinedUiEnabled || coordinator ? <StreamlinedInbox {...props} /> : (
+    <div className="flex flex-col gap-6">
+      <TeamChatInboxSection />
+      <LegacyInbox />
+    </div>
+  );
 }
 
 function StreamlinedInbox({
@@ -3077,6 +3083,8 @@ function StreamlinedInbox({
         </div>
       )}
       {actionError && <p className="text-sm text-destructive">{actionError}</p>}
+
+      {tab !== "blocked" ? <TeamChatInboxSection /> : null}
 
       {tab === "blocked" ? (
         <div className="-mx-2 sm:mx-0">

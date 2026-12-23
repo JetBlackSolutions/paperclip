@@ -1,6 +1,7 @@
 import { CoordinatorSidebar } from "./CoordinatorSidebar";
 import { isWaitingToStart } from "../lib/agent-queue-wait";
 import { useResolvedViewerId } from "@/hooks/useResolvedViewerId";
+import { useTeamChatAttention } from "@/hooks/useTeamChatAttention";
 import { useCoordinatorWorkspaceEnabled } from "@/hooks/useCoordinatorWorkspaceEnabled";
 import {
   Inbox,
@@ -64,14 +65,18 @@ function ClassicSidebar({ children }: { children?: ReactNode }) {
   const { userId: viewerId } = useResolvedViewerId();
   const { enabled: agentChatEnabled } = useAgentChatEnabled();
   const chatNavigation = useAgentChatNavigation();
-  const unreadChatCount = chatNavigation.chats.data?.filter(chat => chat.isUnreadForMe).length ?? 0;
+  const teamChatAttention = useTeamChatAttention();
+  // Agent chats with unread replies plus people conversations with unread messages.
+  const unreadChatCount = (chatNavigation.chats.data?.filter(chat => chat.isUnreadForMe).length ?? 0) + teamChatAttention.unreadRoomCount;
   // Every labeled section is collapsible (session-scoped, default open) —
   // one policy across static nav groups and the data-driven sections.
   const [workOpen, setWorkOpen] = useState(true);
   const [organizationOpen, setOrganizationOpen] = useState(true);
   const { selectedCompanyId, selectedCompany } = useCompany();
   const { enabled: streamlinedUiEnabled } = useStreamlinedUiEnabled();
-  const inboxBadge = useInboxBadge(selectedCompanyId);
+  const inboxBadgeCounts = useInboxBadge(selectedCompanyId);
+  // Unread direct messages and @mentions reach the Inbox badge, as agent chat replies do.
+  const inboxBadge = { ...inboxBadgeCounts, inbox: inboxBadgeCounts.inbox + teamChatAttention.attentionCount };
   const { data: experimentalSettings } = useQuery({
     queryKey: queryKeys.instance.experimentalSettings,
     queryFn: () => instanceSettingsApi.getExperimental(),

@@ -3599,6 +3599,13 @@
       "when": 1796250806546,
       "tag": "0515_team_chat",
       "breakpoints": true
+    },
+    {
+      "idx": 516,
+      "version": "7",
+      "when": 1797858449482,
+      "tag": "0516_team_chat_unread_mentions",
+      "breakpoints": true
     }
   ]
 }

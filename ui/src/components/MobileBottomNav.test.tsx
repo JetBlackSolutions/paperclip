@@ -42,6 +42,9 @@ vi.mock("@/hooks/useCoordinatorAttentionCount", () => ({
   useCoordinatorAttentionCount: () => 96,
 }));
 
+vi.mock("@/hooks/useTeamChatAttention", () => ({
+  useTeamChatAttention: () => ({ data: { unreadRoomCount: 0, items: [] }, loaded: true, attentionCount: 0, unreadRoomCount: 0 }),
+}));
 vi.mock("@/hooks/usePeopleChatAvailable", () => ({
   usePeopleChatAvailable: () => false,
 }));

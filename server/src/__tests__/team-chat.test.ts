@@ -4,7 +4,7 @@ import request from "supertest";
 import { ZodError } from "zod";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { activityLog, applyPendingMigrations, authUsers, companies, companyMemberships, createDb, heartbeatRuns } from "@paperclipai/db";
+import { activityLog, applyPendingMigrations, authUsers, companies, companyMemberships, createDb, heartbeatRuns, teamChatMessages } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database.js";
 import { teamChatRoutes } from "../routes/team-chat.js";
@@ -335,4 +335,95 @@ describe.skipIf(!support.supported)("Team Chat with PostgreSQL and signed-in act
     await request(app).post(url("/dms")).set(as("viewer")).send({ recipientUserIds: [people.chris, people.alice] }).expect(403);
   });
 
+  it("keeps only room members as @mentions, counts unread and mentions per person, and clears them when read", async () => {
+    const name = `tagging-${randomUUID().slice(0, 8)}`;
+    const id = (await request(app).post(url("/rooms")).send({
+      kind: "channel", name, visibility: "private", memberUserIds: [people.chris, people.viewer],
+    }).expect(201)).body.id as string;
+    const sent = await request(app).post(url(`/rooms/${id}/messages`)).send({
+      body: "@chris can you look?", clientId: randomUUID(), mentionUserIds: [people.chris, people.guest, people.alice, people.chris],
+    }).expect(200);
+    const history = await request(app).get(url(`/rooms/${id}/messages`)).set(as("chris")).expect(200);
+    expect(history.body.messages).toEqual([expect.objectContaining({ id: sent.body.id, mentionedUserIds: [people.chris] })]);
+
+    const roomFor = async (actor: string) => (await request(app).get(url("/rooms")).set(as(actor)).expect(200)).body
+      .find((room: { id: string }) => room.id === id);
+    expect(await roomFor("alice")).toMatchObject({ unreadCount: 0, mentionCount: 0 });
+    expect(await roomFor("chris")).toMatchObject({ unreadCount: 1, mentionCount: 1 });
+    expect(await roomFor("viewer")).toMatchObject({ unreadCount: 1, mentionCount: 0 });
+
+    const attention = async (actor: string) => (await request(app).get(url("/attention")).set(as(actor)).expect(200)).body;
+    expect((await attention("chris")).items).toContainEqual(expect.objectContaining({
+      roomId: id, kind: "channel", name, mentionCount: 1, latestMessageId: sent.body.id, latestMentionsViewer: true, latestAuthorName: "alice",
+      latestPreview: "@chris can you look?",
+    }));
+    // A channel message that does not tag someone is unread for them, but not an alert.
+    const viewerAttention = await attention("viewer");
+    expect(viewerAttention.items.find((item: { roomId: string }) => item.roomId === id)).toBeUndefined();
+    expect(viewerAttention.unreadRoomCount).toBeGreaterThanOrEqual(1);
+
+    // A viewer can mark a room read, but only through a message in that room.
+    await request(app).post(url(`/rooms/${id}/read`)).set(as("viewer")).send({ throughMessageId: sent.body.id }).expect(200);
+    await request(app).post(url(`/rooms/${id}/read`)).set(as("chris")).send({ throughMessageId: randomUUID() }).expect(404);
+    await request(app).post(url(`/rooms/${id}/read`)).set(as("guest")).send({ throughMessageId: sent.body.id }).expect(403);
+    // Two tabs reading the same message at once both succeed.
+    const extra = await request(app).post(url(`/rooms/${id}/messages`)).send({ body: "Second note", clientId: randomUUID() }).expect(200);
+    const tabs = await Promise.all(Array.from({ length: 6 }, () =>
+      request(app).post(url(`/rooms/${id}/read`)).set(as("viewer")).send({ throughMessageId: extra.body.id })));
+    expect(tabs.map((response) => response.status)).toEqual([200, 200, 200, 200, 200, 200]);
+    await request(app).post(url(`/rooms/${id}/read`)).set(as("chris")).send({ throughMessageId: extra.body.id }).expect(200);
+    // A repeat read changes nothing, so only the first is logged.
+    await request(app).post(url(`/rooms/${id}/read`)).set(as("chris")).send({ throughMessageId: extra.body.id }).expect(200);
+    const reads = await db.select().from(activityLog).where(and(eq(activityLog.companyId, companyId),
+      eq(activityLog.action, "team_chat.read_marked"), eq(activityLog.entityId, id)));
+    expect(reads.map((row) => row.actorId).sort()).toEqual([people.chris, people.viewer, people.viewer].sort());
+    expect(await roomFor("chris")).toMatchObject({ unreadCount: 0, mentionCount: 0 });
+    expect(await roomFor("viewer")).toMatchObject({ unreadCount: 0, mentionCount: 0 });
+    expect((await attention("chris")).items.find((item: { roomId: string }) => item.roomId === id)).toBeUndefined();
+
+    // Every unread direct message is an alert, tagged or not.
+    const dm = (await request(app).post(url("/dms")).send({ recipientUserIds: [people.chris] }).expect(200)).body.id as string;
+    const note = await request(app).post(url(`/rooms/${dm}/messages`)).send({ body: "Quick question", clientId: randomUUID() }).expect(200);
+    expect((await attention("chris")).items).toContainEqual(expect.objectContaining({
+      roomId: dm, kind: "dm", name: "alice", unreadCount: expect.any(Number), latestMessageId: note.body.id, mentionCount: 0, latestMentionsViewer: false,
+    }));
+    // A plain message after a tag is not announced as another mention.
+    await request(app).post(url(`/rooms/${dm}/messages`)).send({ body: "@chris see above", clientId: randomUUID(), mentionUserIds: [people.chris] }).expect(200);
+    const plain = await request(app).post(url(`/rooms/${dm}/messages`)).send({ body: "No rush", clientId: randomUUID() }).expect(200);
+    expect((await attention("chris")).items).toContainEqual(expect.objectContaining({
+      roomId: dm, latestMessageId: plain.body.id, mentionCount: 1, latestMentionsViewer: false,
+    }));
+    // Two messages in the same millisecond stay apart: reading the first leaves the second unread.
+    await request(app).post(url(`/rooms/${dm}/read`)).set(as("chris")).send({ throughMessageId: plain.body.id }).expect(200);
+    const tieA = await request(app).post(url(`/rooms/${dm}/messages`)).send({ body: "One", clientId: randomUUID() }).expect(200);
+    const tieB = await request(app).post(url(`/rooms/${dm}/messages`)).send({ body: "Two", clientId: randomUUID() }).expect(200);
+    const sameTime = new Date(Date.now() + 60_000);
+    await db.update(teamChatMessages).set({ createdAt: sameTime })
+      .where(and(eq(teamChatMessages.roomId, dm), eq(teamChatMessages.body, "One")));
+    await db.update(teamChatMessages).set({ createdAt: sameTime })
+      .where(and(eq(teamChatMessages.roomId, dm), eq(teamChatMessages.body, "Two")));
+    const [first, second] = [tieA.body.id as string, tieB.body.id as string].sort();
+    const dmFor = async (actor: string) => (await request(app).get(url("/rooms")).set(as(actor)).expect(200)).body
+      .find((room: { id: string }) => room.id === dm);
+    await request(app).post(url(`/rooms/${dm}/read`)).set(as("chris")).send({ throughMessageId: first }).expect(200);
+    expect(await dmFor("chris")).toMatchObject({ unreadCount: 1 });
+    expect((await attention("chris")).items).toContainEqual(expect.objectContaining({ roomId: dm, latestMessageId: second }));
+    await request(app).post(url(`/rooms/${dm}/read`)).set(as("chris")).send({ throughMessageId: second }).expect(200);
+    // Reading the earlier one again never moves the marker back.
+    await request(app).post(url(`/rooms/${dm}/read`)).set(as("chris")).send({ throughMessageId: first }).expect(200);
+    expect(await dmFor("chris")).toMatchObject({ unreadCount: 0 });
+    expect((await attention("chris")).items.find((item: { roomId: string }) => item.roomId === dm)).toBeUndefined();
+    // Sends to one room take turns, so each message is stamped strictly after the last
+    // and nothing can commit behind a message someone has already read.
+    const burst = await Promise.all(Array.from({ length: 8 }, (_, index) =>
+      request(app).post(url(`/rooms/${id}/messages`)).send({ body: `Burst ${index}`, clientId: randomUUID() })));
+    expect(burst.map((response) => response.status)).toEqual(Array(8).fill(200));
+    const stamps = (await db.select({ createdAt: teamChatMessages.createdAt }).from(teamChatMessages)
+      .where(eq(teamChatMessages.roomId, id))).map((row) => row.createdAt.getTime()).sort((a, b) => a - b);
+    expect(new Set(stamps).size).toBe(stamps.length);
+    // Members of a DM can list one another for @ suggestions, but nobody manages or leaves it.
+    const members = await request(app).get(url(`/rooms/${dm}/members`)).set(as("chris")).expect(200);
+    expect(members.body).toMatchObject({ canManage: false, canLeave: false });
+    expect(members.body.members.map((member: { name: string }) => member.name)).toEqual(["alice", "chris"]);
+  });
 });

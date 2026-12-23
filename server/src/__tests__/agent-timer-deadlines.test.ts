@@ -78,6 +78,7 @@ describe.skipIf(!support.supported)("agent timer owned deadlines", () => {
       scheduleBoundedRetryForRun: vi.fn(), enqueueWakeup,
       parseHeartbeatPolicy: queue.parseHeartbeatPolicy, nextTimerHeartbeatAt: queue.nextTimerHeartbeatAt,
       claimDueTimerHeartbeat: queue.claimDueTimerHeartbeat,
+      startNextQueuedRunForAgent: queue.startNextQueuedRunForAgent,
     });
     return { company, agent, queue, scheduling, enqueueWakeup, deps };
   }

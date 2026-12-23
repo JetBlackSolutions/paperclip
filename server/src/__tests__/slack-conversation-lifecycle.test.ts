@@ -115,6 +115,7 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
       issuesSvc: issueService(db), enqueueWakeup,
       getSchedulingSuppression: async () => ({ suppressed: false }), getWorktreeExecutionCutoff: async () => null,
       scheduleBoundedRetryForRun: vi.fn(), claimDueTimerHeartbeat: vi.fn(), parseHeartbeatPolicy: vi.fn(), nextTimerHeartbeatAt: vi.fn(),
+      startNextQueuedRunForAgent: vi.fn(async () => []),
     });
   }
 
