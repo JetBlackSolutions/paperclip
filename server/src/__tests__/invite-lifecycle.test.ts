@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { authUsers, companies, companyMemberships, createDb, invites, joinRequests } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
@@ -52,6 +52,33 @@ describeDb("a person's company invite", { concurrent: false }, () => {
     return token;
   }
 
+  /** Sends the accepts so that all of them have read the unused invite before any can mark it used. */
+  async function acceptTogether(token: string, userIds: string[], beforeRelease?: (tx: Pick<typeof db, "update">) => Promise<unknown>) {
+    const tokenHash = createHash("sha256").update(token).digest("hex");
+    let sent!: Promise<Awaited<ReturnType<typeof accept>>[]>;
+    await db.transaction(async (tx) => {
+      await tx.select().from(invites).where(eq(invites.tokenHash, tokenHash)).for("update");
+      sent = Promise.all(userIds.map((userId) => accept(userId, token)));
+      await expect.poll(async () => {
+        const [row] = await db.execute<{ waiting: number }>(
+          sql`select count(*)::int as waiting from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`);
+        return row?.waiting;
+      }, { timeout: 15_000 }).toBe(userIds.length);
+      await beforeRelease?.(tx);
+    });
+    return sent;
+  }
+
+  /** A request to join that this person made with an earlier invite and that is still open. */
+  async function openRequest(userId: string) {
+    const token = await link({ acceptedAt: new Date() });
+    const [earlier] = await db.select().from(invites).where(eq(invites.tokenHash, createHash("sha256").update(token).digest("hex")));
+    await db.insert(joinRequests).values({
+      inviteId: earlier!.id, companyId: company, requestType: "human", status: "pending_approval",
+      requestIp: "127.0.0.1", requestingUserId: userId, requestEmailSnapshot: `${userId}@example.test`,
+    });
+  }
+
   beforeAll(async () => {
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-invite-lifecycle-");
     db = createDb(tempDb.connectionString);
@@ -88,6 +115,28 @@ describeDb("a person's company invite", { concurrent: false }, () => {
     expect(results.filter((res) => res.status === 202)).toHaveLength(1);
     expect([await membership("ana"), await membership("ben")].filter(Boolean)).toHaveLength(1);
   });
+
+  it.each([
+    ["neither has asked before", []],
+    ["one has an open request", ["ana"]],
+    ["both have open requests", ["ana", "ben"]],
+  ])("answers the second of two simultaneous accepts with a conflict when %s", async (_case, earlier) => {
+    for (const userId of earlier) await openRequest(userId);
+    const results = await acceptTogether(await link(), ["ana", "ben"]);
+    expect(results.map((res) => res.status).sort()).toEqual([202, 409]);
+    expect(results.find((res) => res.status === 409)!.body).toEqual({ error: "Invite is no longer available" });
+    const joined = [await membership("ana"), await membership("ben")];
+    expect(joined.map(Boolean)).toEqual(results.map((res) => res.status === 202));
+  });
+
+  it.each([["has not asked before", false], ["has an open request", true]])(
+    "refuses an accept that is overtaken by the invite being withdrawn when the person %s", async (_case, earlier) => {
+      if (earlier) await openRequest("ana");
+      const [res] = await acceptTogether(await link(), ["ana"], (tx) =>
+        tx.update(invites).set({ revokedAt: new Date() }).where(sql`${invites.acceptedAt} is null`));
+      expect(res!.status).toBe(409);
+      expect(await membership("ana")).toBeNull();
+    });
 
   it("refuses an expired or withdrawn invite", async () => {
     expect((await accept("ana", await link({ expiresAt: new Date(Date.now() - 1000) }))).status).toBe(404);
